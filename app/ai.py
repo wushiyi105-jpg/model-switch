@@ -76,6 +76,7 @@ def _messages(
         prompt = {
             "task": "选择下一步路由检查动作",
             "context": context,
+            "user_input": payload or {},
             "history": history or [],
             "tools": domain.TOOL_SPECS,
             "rules": [

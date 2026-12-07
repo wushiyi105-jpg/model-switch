@@ -81,6 +81,10 @@ class AITest(unittest.TestCase):
         self.assertEqual(payload["task"], "选择下一步路由检查动作")
         self.assertEqual([tool["name"] for tool in payload["tools"]], ["list_excluded", "model_detail", "cost_compare", "finish"])
         self.assertIn("policies", payload["context"])
+        self.assertEqual(payload["user_input"], {})
+
+        branched = ai._messages("observe", item, {"branch": "cost"}, [])
+        self.assertEqual(json.loads(branched[1]["content"])["user_input"], {"branch": "cost"})
 
 
 if __name__ == "__main__":
