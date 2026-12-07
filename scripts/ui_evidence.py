@@ -65,12 +65,12 @@ class FakeModel:
     def response(self, messages: list[dict]) -> dict:
         system = messages[0].get("content", "")
         user = json.loads(messages[1].get("content", "{}"))
-        if "observe" in system:
+        if '"action":"list_excluded' in system:
             history = user.get("history") or []
             step = len(history)
             action = ["list_excluded", "cost_compare", "finish"][min(step, 2)]
             return {"action": action, "args": {}, "reason": f"合成观察第 {step + 1} 步"}
-        if "judge" in system:
+        if '"verdict"' in system:
             return {
                 "verdict": "usable",
                 "risk": "low",
@@ -79,7 +79,7 @@ class FakeModel:
                 "missing": [],
                 "next_action": "保留备选并人工采用。",
             }
-        if "explain" in system:
+        if '"citations"' in system:
             return {
                 "title": "为什么选 fast-vision",
                 "body": "fast-vision 满足 vision、预算、延迟、上下文和质量下限，且成本最低。",
@@ -254,6 +254,8 @@ def main() -> None:
         page.goto(base + f"/app/ai/pending/{pending['id']}", wait_until="networkidle")
         page.get_by_role("button", name="确认并发送").click()
         page.wait_for_load_state("networkidle")
+        if "/app/ai/runs/" not in page.url:
+            raise RuntimeError(f"judge confirmation did not finish: {page.url}")
         page.screenshot(path=str(out / "16-synthetic-judge-run-1280.png"), full_page=True)
         html_snapshots.append(page.content())
         overflow.append(page.evaluate("document.documentElement.scrollWidth > window.innerWidth"))
@@ -269,6 +271,8 @@ def main() -> None:
         page.goto(base + f"/app/ai/pending/{explain_pending['id']}", wait_until="networkidle")
         page.get_by_role("button", name="确认并发送").click()
         page.wait_for_load_state("networkidle")
+        if "/app/ai/runs/" not in page.url:
+            raise RuntimeError(f"explain confirmation did not finish: {page.url}")
         page.screenshot(path=str(out / "17-synthetic-explain-run-1280.png"), full_page=True)
         html_snapshots.append(page.content())
         overflow.append(page.evaluate("document.documentElement.scrollWidth > window.innerWidth"))
@@ -280,7 +284,9 @@ def main() -> None:
         page.close()
 
         generate_pending = ai.preview(store, policy_a, "generate")["pending"]
-        ai.confirm(store, generate_pending["id"], policy_a)
+        generate_outcome = ai.confirm(store, generate_pending["id"], policy_a)
+        if generate_outcome["kind"] != "run":
+            raise RuntimeError("generate confirmation did not finish")
 
         observe_pending = ai.preview(store, policy_a, "observe")["pending"]
         tools = []
