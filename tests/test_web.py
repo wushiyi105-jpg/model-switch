@@ -99,7 +99,7 @@ class WebTest(unittest.TestCase):
                 self.assertIn(needle, body)
         status, _, body = self.request("GET", "/api/health")
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["version"], "0.2.2")
+        self.assertEqual(json.loads(body)["version"], "0.2.3")
 
     def test_create_detail_and_export_without_key(self):
         policy_id = self.create_policy()
@@ -115,6 +115,8 @@ class WebTest(unittest.TestCase):
         self.assertEqual(data["record"]["result"]["selected"], "fast-vision")
         self.assertFalse(data["boundary"]["key_material_included"])
         self.assertFalse(data["boundary"]["real_model_sent"])
+        self.assertTrue(data["model_provenance"]["requested_never_substituted"])
+        self.assertTrue(data["model_provenance"]["unknown_when_absent"])
         self.assertNotIn("sk-test-secret", body)
 
     def test_invalid_create_and_missing_page(self):
@@ -217,6 +219,7 @@ class WebTest(unittest.TestCase):
         status, _, body = self.request("GET", f"/app/ai/runs/{run_id}")
         self.assertEqual(status, 200)
         self.assertIn("路由执行失败", body)
+        self.assertIn("实际模型 未知", body)
         self.assertIn("没有自动切换", body)
         self.assertIn("fast-vision", body)
 
@@ -237,3 +240,4 @@ class WebTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

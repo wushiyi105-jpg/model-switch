@@ -62,6 +62,7 @@ class FakeModel:
         self.targets: list[str] = []
         self.key_seen = False
         self.fail_models = {"failing-fast"}
+        self.response_model = "synthetic-served-v1"
 
     def response(self, messages: list[dict], model: str) -> dict | str:
         system = messages[0].get("content", "")
@@ -70,18 +71,25 @@ class FakeModel:
         user = json.loads(messages[1].get("content", "{}"))
         if '"action":"list_excluded' in system:
             history = user.get("history") or []
-            branch = str((user.get("user_input") or {}).get("branch", "excluded"))
             if not history:
-                action = "cost_compare" if branch == "cost" else "list_excluded"
+                action = "list_excluded"
                 args = {}
             elif history[-1]["tool"] == "list_excluded":
                 excluded = history[-1]["result"].get("excluded") or []
-                action = "model_detail" if excluded else "finish"
-                args = {"name": excluded[0]["name"]} if excluded else {}
+                reasons = " ".join(str(reason) for model in excluded[:1] for reason in (model.get("reasons") or []))
+                if "超过上限" in reasons:
+                    action = "model_detail"
+                    args = {"name": excluded[0]["name"]}
+                elif excluded:
+                    action = "cost_compare"
+                    args = {}
+                else:
+                    action = "finish"
+                    args = {}
             else:
                 action = "finish"
                 args = {}
-            return {"action": action, "args": args, "reason": f"合成观察第 {len(history) + 1} 步：{action}"}
+            return {"action": action, "args": args, "reason": f"读取上一步工具结果后选择 {action}"}
         if '"verdict"' in system:
             return {
                 "verdict": "usable",
@@ -133,6 +141,7 @@ class Handler(BaseHTTPRequestHandler):
         content = content_value if isinstance(content_value, str) else json.dumps(content_value, ensure_ascii=False)
         body = json.dumps(
             {
+                "model": type(self).fake.response_model,
                 "choices": [{"message": {"content": content}}],
                 "usage": {"prompt_tokens": 120, "completion_tokens": 80},
             },
@@ -246,6 +255,31 @@ def main() -> None:
     blocked = store.save(domain.KIND, blocked_payload, domain.create(blocked_payload))
     extra_payload = policy_payload("论文图表理解")
     store.save(domain.KIND, extra_payload, domain.create(extra_payload))
+    observe_alt_payload = policy_payload("商品图质检")
+    observe_alt_payload["models"] = (
+        "low-quality | vision | 0.002 | 700 | 8192 | 45\n"
+        "premium-vision | vision | 0.030 | 900 | 65536 | 95\n"
+        "fast-vision | general,vision | 0.001 | 800 | 8192 | 72\n"
+        "smart-vision | vision | 0.010 | 1500 | 32768 | 88"
+    )
+    observe_alt_result = domain.apply_model_decision(
+        domain.create(observe_alt_payload),
+        {
+            "verdict": "usable",
+            "risk": "low",
+            "selected": "fast-vision",
+            "fallback": "smart-vision",
+            "escalation": "smart-vision",
+            "rationale": "合成种子：同一业务目标下更换候选，用于工具结果驱动分支。",
+            "confidence": 0.8,
+        },
+        decided_by_model="synthetic-seed",
+    )
+    observe_alt = store.save(
+        domain.KIND,
+        observe_alt_payload,
+        domain.act({"result": observe_alt_result, "payload": observe_alt_payload}, "approve", {"note": "罗总"}),
+    )
     local_runs = {
         capability: ai.preview(store, policy_a, capability)["run"] for capability in ("explain", "generate", "observe")
     }
@@ -331,7 +365,9 @@ def main() -> None:
         page.close()
 
         judge_run = next(
-            run for run in store.list_runs(policy_a["id"]) if run.get("capability") == "judge" and run.get("model") == "synthetic-model"
+            run
+            for run in store.list_runs(policy_a["id"])
+            if run.get("capability") == "judge" and run.get("requested_model") == "synthetic-model"
         )
         policy_after = store.get(policy_a["id"])
         if policy_after["result"]["selected"] != "smart-vision" or policy_after["result"]["decision_source"] != "model":
@@ -360,25 +396,38 @@ def main() -> None:
         if generate_outcome["kind"] != "run":
             raise RuntimeError("generate confirmation did not finish")
 
-        def run_observe(branch: str):
-            observe_pending = ai.preview(store, policy_after, "observe", {"branch": branch})["pending"]
+        def run_observe(item: dict, label: str):
+            observe_pending = ai.preview(store, item, "observe", {})["pending"]
             tools = []
             evidence = {}
-            outcome = ai.confirm(store, observe_pending["id"], policy_a)
+            first_result = {}
+            outcome = ai.confirm(store, observe_pending["id"], item)
             while outcome["kind"] == "pending":
                 tools.append(outcome["tool"])
                 history = outcome["pending"].get("tool_history", [])
+                if history and not first_result:
+                    first_result = history[-1]
                 if history:
                     evidence[history[-1]["tool"]] = sorted(history[-1]["result"].keys())
-                outcome = ai.confirm(store, outcome["pending"]["id"], policy_a)
+                outcome = ai.confirm(store, outcome["pending"]["id"], item)
             observe_run = outcome["run"]
             tools.extend(step["tool"] for step in observe_run["output"].get("steps", []) if step["tool"] not in tools)
-            return observe_run, tools, evidence
+            return observe_run, tools, evidence, {
+                "label": label,
+                "tool": first_result.get("tool", ""),
+                "result_digest": domain.digest(first_result.get("result", {})),
+                "first_excluded": (first_result.get("result", {}).get("excluded") or [{}])[0],
+                "next_action": tools[1] if len(tools) > 1 else "",
+            }
 
-        observe_run, tools, observe_evidence = run_observe("excluded")
-        cost_run, cost_tools, cost_evidence = run_observe("cost")
+        observe_run, tools, observe_evidence, observe_a = run_observe(policy_after, "预算淘汰")
+        cost_run, cost_tools, cost_evidence, observe_b = run_observe(observe_alt, "质量淘汰")
+        if observe_a["tool"] != observe_b["tool"] or observe_a["next_action"] == observe_b["next_action"]:
+            raise RuntimeError("工具结果驱动分支证据不成立")
+        if observe_a["next_action"] != "model_detail" or observe_b["next_action"] != "cost_compare":
+            raise RuntimeError(f"观察分支与合成工具结果不一致：{observe_a} / {observe_b}")
         shot("18-observe-final-run-1280.png", f"/app/ai/runs/{observe_run['id']}", 1280, 900)
-        shot("18b-observe-cost-run-1280.png", f"/app/ai/runs/{cost_run['id']}", 1280, 900)
+        shot("18b-observe-alt-run-1280.png", f"/app/ai/runs/{cost_run['id']}", 1280, 900)
         shot("11-ai-audit-1280.png", "/app/ai", 1280, 900)
 
         shot("19-workbench-390.png", "/app", 390, 844)
@@ -521,30 +570,46 @@ def main() -> None:
             "confirm_hidden": "确认并发送" not in drift_html,
         },
         "observe_branches": {
-            "excluded": {
+            "budget_excluded": {
                 "tools": tools,
                 "step_count": len(observe_run["output"].get("steps", [])),
                 "tool_result_keys": observe_evidence,
+                "first_tool": observe_a["tool"],
+                "first_result_digest": observe_a["result_digest"],
+                "first_excluded": observe_a["first_excluded"],
+                "next_action": observe_a["next_action"],
             },
-            "cost": {
+            "quality_excluded": {
                 "tools": cost_tools,
                 "step_count": len(cost_run["output"].get("steps", [])),
                 "tool_result_keys": cost_evidence,
+                "first_tool": observe_b["tool"],
+                "first_result_digest": observe_b["result_digest"],
+                "first_excluded": observe_b["first_excluded"],
+                "next_action": observe_b["next_action"],
             },
+            "same_tool": observe_a["tool"] == observe_b["tool"],
+            "different_results": observe_a["result_digest"] != observe_b["result_digest"],
+            "different_next_actions": observe_a["next_action"] != observe_b["next_action"],
         },
         "route_execution": {
             "main_status": main_fail["status"],
             "main_requested_model": main_fail["requested_model"],
             "main_actual_model": main_fail["model"],
+            "main_response_model": main_fail["response_model"],
+            "main_actual_model_source": main_fail["output"]["actual_model_source"],
             "main_used_fallback": main_fail["used_fallback"],
             "fallback_status": fallback_run["status"],
             "fallback_requested_model": fallback_run["requested_model"],
             "fallback_actual_model": fallback_run["model"],
+            "fallback_response_model": fallback_run["response_model"],
+            "fallback_actual_model_source": fallback_run["output"]["actual_model_source"],
             "fallback_used_fallback": fallback_run["used_fallback"],
             "auto_fallback": False,
             "route_runs": len([run for run in store.list_runs(route_item["id"]) if run.get("capability") == "route"]),
             "export_route_runs": len(route_export_data.get("route_runs", [])),
             "export_auto_fallback": route_export_data["boundary"]["route_failure_auto_fallback"],
+            "export_provenance": route_export_data.get("model_provenance", {}),
         },
         "model_route_decision": {
             "rule_draft_selected": policy_a["result"]["selected"],
@@ -553,6 +618,7 @@ def main() -> None:
             "model_escalation": policy_after["result"]["escalation"],
             "decision_source": policy_after["result"]["decision_source"],
             "decided_by_model": policy_after["result"]["model_decision"]["decided_by_model"],
+            "decided_by_requested_model": policy_after["result"]["model_decision"].get("decided_by_requested_model", ""),
             "judge_run_id": judge_run["id"],
             "judge_run_status": judge_run["status"],
             "applied_selected": judge_run["output"]["applied_selected"],

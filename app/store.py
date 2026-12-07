@@ -623,6 +623,7 @@ class Store:
         status: str = "succeeded",
         error: str = "",
         requested_model: str = "",
+        response_model: str = "",
         used_fallback: bool = False,
         record_result: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -640,16 +641,22 @@ class Store:
                 conn.commit()
                 raise
             run_id = uuid.uuid4().hex[:12]
+            stored_output = dict(output)
+            stored_output["requested_model"] = requested_model or model
+            stored_output["response_model"] = response_model
+            stored_output["actual_model"] = model
+            stored_output["actual_model_source"] = "response" if response_model else "unavailable"
             conn.execute(
                 "INSERT INTO ai_runs (id, record_id, capability, input, output, provider, model, "
-                "latency_ms, input_tokens, output_tokens, status, error, requested_model, used_fallback, created_at) "
-                "VALUES (?, ?, ?, ?, ?, 'byok', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "latency_ms, input_tokens, output_tokens, status, error, requested_model, response_model, "
+                "used_fallback, created_at) "
+                "VALUES (?, ?, ?, ?, ?, 'byok', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     run_id,
                     claimed["record_id"],
                     claimed["capability"],
                     json.dumps(input_data if input_data is not None else claimed["payload"], ensure_ascii=False),
-                    json.dumps(output, ensure_ascii=False),
+                    json.dumps(stored_output, ensure_ascii=False),
                     model,
                     max(0, latency_ms),
                     max(0, input_tokens),
@@ -657,6 +664,7 @@ class Store:
                     status,
                     error[:1000],
                     requested_model or model,
+                    response_model,
                     1 if used_fallback else 0,
                     _now(),
                 ),
@@ -693,6 +701,7 @@ class Store:
         error: str,
         latency_ms: int,
         requested_model: str,
+        response_model: str = "",
         used_fallback: bool = False,
     ) -> dict[str, Any]:
         """Persist a failed route attempt without retrying or switching models."""
@@ -714,21 +723,25 @@ class Store:
                 "status": "failed",
                 "error": error[:1000],
                 "requested_model": requested_model,
+                "response_model": response_model,
+                "actual_model": "unknown",
+                "actual_model_source": "unavailable",
                 "used_fallback": bool(used_fallback),
             }
             conn.execute(
                 "INSERT INTO ai_runs (id, record_id, capability, input, output, provider, model, "
-                "latency_ms, input_tokens, output_tokens, status, error, requested_model, used_fallback, created_at) "
-                "VALUES (?, ?, 'route', ?, ?, 'byok', ?, ?, 0, 0, 'failed', ?, ?, ?, ?)",
+                "latency_ms, input_tokens, output_tokens, status, error, requested_model, response_model, "
+                "used_fallback, created_at) "
+                "VALUES (?, ?, 'route', ?, ?, 'byok', 'unknown', ?, 0, 0, 'failed', ?, ?, ?, ?, ?)",
                 (
                     run_id,
                     claimed["record_id"],
                     json.dumps(claimed["payload"], ensure_ascii=False),
                     json.dumps(output, ensure_ascii=False),
-                    requested_model,
                     max(0, latency_ms),
                     error[:1000],
                     requested_model,
+                    response_model,
                     1 if used_fallback else 0,
                     _now(),
                 ),

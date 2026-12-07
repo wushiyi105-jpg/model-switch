@@ -547,13 +547,15 @@ def run_detail(run: dict[str, Any]) -> str:
     if run.get("capability") == "route":
         status = str(run.get("status") or output.get("status") or "succeeded")
         if status == "succeeded":
+            source = "响应体" if run.get("response_model") else "未提供，标为未知"
             route_panel = f"""<div class="panel"><h3>路由执行结果</h3>
   <p class="meta">实际模型 {e(run.get('model', ''))} · 请求模型 {e(run.get('requested_model', ''))} ·
+  服务端响应模型 {e(run.get('response_model') or '未提供')} · 来源 {e(source)} ·
   {'用户明确选择备选' if run.get('used_fallback') else '主选'} · {run.get('latency_ms', 0)}ms</p>
   <pre>{e(output.get('content', ''))}</pre></div>"""
         else:
             route_panel = f"""<div class="panel" style="border-color:#9c4f36"><h3>路由执行失败</h3>
-  <p class="meta">请求模型 {e(run.get('requested_model', run.get('model', '')))} · {run.get('latency_ms', 0)}ms</p>
+  <p class="meta">实际模型 未知（未取得响应） · 请求模型 {e(run.get('requested_model', ''))} · {run.get('latency_ms', 0)}ms</p>
   <p class="alert" role="alert">{e(run.get('error') or output.get('error', ''))}</p>
   <p class="muted">本次没有自动切换到备选模型，也没有自动重试。请回到策略页，明确选择备选后重新预览并确认。</p></div>"""
     body = f"""

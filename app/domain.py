@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-VERSION = "0.2.2"
+VERSION = "0.2.3"
 TITLE = "Model Switch"
 TAGLINE = "按能力、成本、延迟与上下文窗口选模型，并把为什么选它留成可回查的路由证据。"
 KIND = "route_policy"
@@ -326,6 +326,7 @@ def apply_model_decision(
     decision: dict[str, Any],
     *,
     decided_by_model: str,
+    decided_by_requested_model: str = "",
 ) -> dict[str, Any]:
     """Apply a validated model choice to a hard-constraint draft.
 
@@ -380,6 +381,7 @@ def apply_model_decision(
         "risk": str(decision.get("risk", "")),
         "confidence": float(decision.get("confidence") or 0),
         "decided_by_model": decided_by_model,
+        "decided_by_requested_model": decided_by_requested_model or decided_by_model,
         "decided_at": now_iso(),
     }
     updated["summary"] = f"{updated['topic']}: 模型选择 {selected}"
@@ -550,3 +552,4 @@ def demo() -> dict[str, Any]:
         "draft_notice": "规则只生成硬约束草稿；配置 BYOK 后由模型选择主选、备选与升级，才可进入采用。",
         "explain": local_output("explain", {"id": "demo", "result": created}),
     }
+

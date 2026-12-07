@@ -23,7 +23,7 @@ def _html(body: str, code: int = 200) -> tuple[int, str, str]:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "ModelSwitch/0.2.2"
+    server_version = "ModelSwitch/0.2.3"
 
     def _send(self, code: int, content_type: str, body: str, headers: dict[str, str] | None = None) -> None:
         data = body.encode("utf-8")
@@ -129,6 +129,11 @@ class Handler(BaseHTTPRequestHandler):
                 "context": domain.policy_context(store.context_records()),
                 "runs": store.list_runs(item["id"]),
                 "route_runs": [run for run in store.list_runs(item["id"]) if run.get("capability") == "route"],
+                "model_provenance": {
+                    "actual_model_source": "response_body",
+                    "unknown_when_absent": True,
+                    "requested_never_substituted": True,
+                },
                 "boundary": {
                     "identity_authenticated": False,
                     "multi_tenant": False,
@@ -297,3 +302,4 @@ def main(argv: list[str] | None = None) -> None:
 
 if __name__ == "__main__":
     main()
+

@@ -103,12 +103,13 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(store.get("a" * 12)["version"], 0)
             self.assertEqual(store.dashboard()["total"], 1)
             with sqlite3.connect(path) as conn:
-                self.assertEqual(conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0], 4)
+                self.assertEqual(conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0], 5)
                 pending_columns = {row[1] for row in conn.execute("PRAGMA table_info(ai_pending)")}
                 self.assertIn("context_digest", pending_columns)
                 run_columns = {row[1] for row in conn.execute("PRAGMA table_info(ai_runs)")}
                 self.assertIn("status", run_columns)
                 self.assertIn("used_fallback", run_columns)
+                self.assertIn("response_model", run_columns)
 
     def test_record_versions_and_optimistic_update(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -234,7 +235,9 @@ class StoreTest(unittest.TestCase):
             run = routing.confirm(store, preview["pending"]["id"], item, gateway)["run"]
             self.assertEqual(run["capability"], "route")
             self.assertEqual(run["status"], "succeeded")
-            self.assertEqual(run["model"], "fast-vision")
+            self.assertEqual(run["requested_model"], "fast-vision")
+            self.assertEqual(run["model"], "unknown")
+            self.assertEqual(run["response_model"], "")
             self.assertFalse(run["used_fallback"])
             self.assertIn("fast-vision 已处理", run["output"]["content"])
 
@@ -244,6 +247,7 @@ class StoreTest(unittest.TestCase):
             failed = routing.confirm(store, fallback_preview["pending"]["id"], item, gateway)["run"]
             self.assertEqual(failed["status"], "failed")
             self.assertEqual(failed["requested_model"], "smart-vision")
+            self.assertEqual(failed["model"], "unknown")
             self.assertTrue(failed["used_fallback"])
             self.assertIn("合成路由端点失败", failed["error"])
             self.assertEqual(len(gateway.calls), 2)

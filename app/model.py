@@ -25,6 +25,20 @@ class ModelResult:
     input_tokens: int
     output_tokens: int
     latency_ms: int
+    requested_model: str = ""
+    response_model: str | None = None
+
+    @property
+    def actual_model(self) -> str:
+        """Only a non-empty server response model counts as actual; never echo the request."""
+        return self.response_model or "unknown"
+
+
+def _response_model(payload: dict) -> str | None:
+    value = payload.get("model")
+    if isinstance(value, str) and value.strip():
+        return value.strip()[:120]
+    return None
 
 
 def endpoint(base_url: str) -> str:
@@ -60,7 +74,7 @@ def complete(
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
-            "User-Agent": "model-switch/0.2.2",
+            "User-Agent": "model-switch/0.2.3",
         },
     )
     started = time.monotonic()
@@ -97,4 +111,7 @@ def complete(
         input_tokens=max(0, int(usage.get("prompt_tokens") or 0)),
         output_tokens=max(0, int(usage.get("completion_tokens") or 0)),
         latency_ms=latency_ms,
+        requested_model=model,
+        response_model=_response_model(payload),
     )
+

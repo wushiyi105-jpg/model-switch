@@ -294,9 +294,14 @@ def confirm(
         }
         if claimed["capability"] != "observe":
             record_result = None
+            actual_model = result.actual_model
+            response_model = result.response_model or ""
             if claimed["capability"] == "judge":
                 record_result = domain.apply_model_decision(
-                    item["result"], output, decided_by_model=request["model"]
+                    item["result"],
+                    output,
+                    decided_by_model=actual_model,
+                    decided_by_requested_model=request["model"],
                 )
                 output["applied_selected"] = record_result["selected"]
                 output["applied_fallback"] = record_result["fallback"]
@@ -304,11 +309,13 @@ def confirm(
             run = store.finish_pending(
                 claimed,
                 output,
-                model=request["model"],
+                model=actual_model,
                 latency_ms=result.latency_ms,
                 input_tokens=result.input_tokens,
                 output_tokens=result.output_tokens,
                 input_data=input_data,
+                requested_model=request["model"],
+                response_model=response_model,
                 record_result=record_result,
             )
             return {"kind": "run", "run": run}
@@ -329,11 +336,13 @@ def confirm(
             run = store.finish_pending(
                 claimed,
                 final_output,
-                model=request["model"],
+                model=result.actual_model,
                 latency_ms=result.latency_ms,
                 input_tokens=result.input_tokens,
                 output_tokens=result.output_tokens,
                 input_data=input_data,
+                requested_model=request["model"],
+                response_model=result.response_model or "",
             )
             return {"kind": "run", "run": run}
         if len(history) >= 4:

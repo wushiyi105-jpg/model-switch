@@ -133,19 +133,23 @@ def confirm(
             "status": "succeeded",
             "content": result.content[:20_000],
             "requested_model": target,
+            "response_model": result.response_model or "",
+            "actual_model": result.actual_model,
+            "actual_model_source": "response" if result.response_model else "unavailable",
             "used_fallback": used_fallback,
             "endpoint": request["endpoint"],
         }
         run = store.finish_pending(
             claimed,
             output,
-            model=target,
+            model=result.actual_model,
             latency_ms=result.latency_ms,
             input_tokens=result.input_tokens,
             output_tokens=result.output_tokens,
             input_data={"payload": claimed["payload"], "request": request},
             status="succeeded",
             requested_model=target,
+            response_model=result.response_model or "",
             used_fallback=used_fallback,
         )
         return {"kind": "run", "run": run}

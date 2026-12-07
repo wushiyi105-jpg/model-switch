@@ -8,6 +8,7 @@ from app import model
 
 class _Handler(BaseHTTPRequestHandler):
     mode = "ok"
+    response_model = "served-model"
     seen = []
 
     def do_POST(self):
@@ -34,7 +35,11 @@ class _Handler(BaseHTTPRequestHandler):
             payload = b"not json"
         else:
             payload = json.dumps(
-                {"choices": [{"message": {"content": " hello "}}], "usage": {"prompt_tokens": 3, "completion_tokens": 2}}
+                {
+                    "model": type(self).response_model,
+                    "choices": [{"message": {"content": " hello "}}],
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+                }
             ).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -62,6 +67,7 @@ class ModelTest(unittest.TestCase):
 
     def setUp(self):
         _Handler.mode = "ok"
+        _Handler.response_model = "served-model"
         _Handler.seen = []
 
     def complete(self):
@@ -82,6 +88,16 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(_Handler.seen[0]["authorization"], "Bearer sk-test")
         self.assertEqual(_Handler.seen[0]["body"]["model"], "m")
         self.assertFalse(_Handler.seen[0]["body"]["stream"])
+        self.assertEqual(result.requested_model, "m")
+        self.assertEqual(result.response_model, "served-model")
+        self.assertEqual(result.actual_model, "served-model")
+
+    def test_missing_response_model_is_unknown_not_request_echo(self):
+        _Handler.response_model = None
+        result = self.complete()
+        self.assertEqual(result.requested_model, "m")
+        self.assertIsNone(result.response_model)
+        self.assertEqual(result.actual_model, "unknown")
 
     def test_redirect_is_refused_to_protect_key(self):
         _Handler.mode = "redirect"

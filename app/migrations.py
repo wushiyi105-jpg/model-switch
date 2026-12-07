@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, timezone
 
-LATEST = 4
+LATEST = 5
 
 BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS records (
@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS ai_runs (
     status TEXT NOT NULL DEFAULT 'succeeded',
     error TEXT NOT NULL DEFAULT '',
     requested_model TEXT NOT NULL DEFAULT '',
+    response_model TEXT NOT NULL DEFAULT '',
     used_fallback INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
@@ -93,6 +94,7 @@ COLUMNS = {
         ("status", "TEXT NOT NULL DEFAULT 'succeeded'"),
         ("error", "TEXT NOT NULL DEFAULT ''"),
         ("requested_model", "TEXT NOT NULL DEFAULT ''"),
+        ("response_model", "TEXT NOT NULL DEFAULT ''"),
         ("used_fallback", "INTEGER NOT NULL DEFAULT 0"),
     ),
     "ai_pending": (
@@ -169,6 +171,9 @@ def migrate(conn: sqlite3.Connection) -> int:
         ):
             conn.execute(index)
         _mark(conn, 4)
+    if 5 not in applied:
+        _ensure_column(conn, "ai_runs", "response_model", "TEXT NOT NULL DEFAULT ''")
+        _mark(conn, 5)
     return LATEST
 
 
