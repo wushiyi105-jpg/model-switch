@@ -1,5 +1,12 @@
 # Model Switch
 
-Minimal runnable slice for Model Switch. See `README.md` for the current scope and commands.
+Route model requests by capability, cost, latency, context window and quality floor, then keep the reason for every choice as reviewable evidence.
 
-Author: Xiaomi · GitHub @wushiyi105-jpg · 17612850106
+- Local-first multi-page workbench; SQLite schema 3.
+- Four model capabilities: judge, explain, generate and a bounded observe tool loop.
+- Optional BYOK OpenAI-compatible endpoint: preview, per-request confirmation, configuration/record/context binding, UTC daily budget and encrypted key storage.
+- Playwright evidence, same-SHA CI on Python 3.10/3.12, wheel and JUnit.
+
+See `README.md` for commands, route rules and boundaries.
+
+Author: shiyi · GitHub @wushiyi105-jpg · 18384198104
