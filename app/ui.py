@@ -543,7 +543,7 @@ def settings_page(settings: dict[str, Any], message: str = "", error: str = "") 
 
 
 def help_page() -> str:
-    body = f"""
+    body = """
 <div class="section-head" style="margin-top:26px"><div><div class="eyebrow">Boundaries</div><h1 style="font-size:42px;margin:4px 0 0">怎么用，哪里不能信</h1></div>
 <a class="btn secondary" href="/app">进入工作台</a></div>
 <section class="grid two">

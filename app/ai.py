@@ -7,7 +7,7 @@ from . import domain, model
 from .ports import ModelGatewayPort
 
 
-class AIError(RuntimeError):
+class AIError(ValueError):
     pass
 
 
@@ -157,6 +157,7 @@ def parse_output(capability: str, text: str) -> dict[str, Any]:
                 {"qid": str(item.get("qid", ""))[:40], "suggestion": str(item.get("suggestion", ""))[:500]}
                 for item in suggestions[:50]
                 if isinstance(item, dict)
+                and (str(item.get("qid", "")).strip() or str(item.get("suggestion", "")).strip())
             ],
             "editable": True,
         }
@@ -164,7 +165,9 @@ def parse_output(capability: str, text: str) -> dict[str, Any]:
         action = str(value.get("action", ""))
         if action not in {tool["name"] for tool in domain.TOOL_SPECS}:
             raise AIError(f"observe.action 未登记工具：{action}")
-        args = value.get("args") or {}
+        args = value.get("args")
+        if args is None:
+            args = {}
         if not isinstance(args, dict):
             raise AIError("observe.args 必须是对象")
         return {"action": action, "args": args, "reason": str(value.get("reason", ""))[:800]}

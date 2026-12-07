@@ -5,7 +5,7 @@ import json
 import re
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from . import ai, domain, ui
 from .store import Store
@@ -196,7 +196,7 @@ class Handler(BaseHTTPRequestHandler):
                     303,
                     "text/plain; charset=utf-8",
                     "",
-                    {"Location": f"/app/policies/{item['id']}?msg={label}"},
+                    {"Location": f"/app/policies/{item['id']}?msg={quote(label)}"},
                 )
             match = re.fullmatch(r"/app/policies/" + ID + r"/ai/(judge|explain|generate|observe)", path)
             if match:
@@ -229,7 +229,7 @@ class Handler(BaseHTTPRequestHandler):
                     303,
                     "text/plain; charset=utf-8",
                     "",
-                    {"Location": f"/app/policies/{record_id}?msg=已取消待确认请求"},
+                    {"Location": f"/app/policies/{record_id}?msg={quote('已取消待确认请求')}"},
                 )
             if path == "/app/settings/ai":
                 store.save_settings(form, api_key=form.get("api_key", ""), clear_key=bool(form.get("clear_key")))
