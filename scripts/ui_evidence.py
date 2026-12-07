@@ -405,7 +405,7 @@ def main() -> None:
         files.append(
             {"name": target.name, "path": "/app/policies/new", "bytes": target.stat().st_size, "sha256": sha256(target), "width": dimension[0], "height": dimension[1]}
         )
-        page.get_by_role("button", name="计算并保存路由").focus()
+        page.get_by_role("button", name="保存硬约束草稿").focus()
         with page.expect_navigation(wait_until="networkidle"):
             page.keyboard.press("Enter")
         page.screenshot(path=str(out / "23-keyboard-created-1280.png"), full_page=True)
