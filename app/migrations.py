@@ -2,7 +2,8 @@
 
 Version 1 is the bootstrap ``records`` table. Version 2 introduces settings,
 AI runs and preview/confirmation rows. Version 3 adds record versions, request
-binding digests, observation history and durable step links. Existing rows are
+binding digests, observation history and durable step links. Version 4 adds
+route execution status and fallback evidence to AI runs. Existing rows are
 upgraded in place so the bootstrap database keeps working.
 """
 from __future__ import annotations
@@ -10,7 +11,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, timezone
 
-LATEST = 3
+LATEST = 4
 
 BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS records (
@@ -34,6 +35,10 @@ CREATE TABLE IF NOT EXISTS ai_runs (
     latency_ms INTEGER NOT NULL DEFAULT 0,
     input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'succeeded',
+    error TEXT NOT NULL DEFAULT '',
+    requested_model TEXT NOT NULL DEFAULT '',
+    used_fallback INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS ai_pending (
@@ -83,6 +88,12 @@ COLUMNS = {
     "records": (
         ("version", "INTEGER NOT NULL DEFAULT 0"),
         ("updated_at", "TEXT"),
+    ),
+    "ai_runs": (
+        ("status", "TEXT NOT NULL DEFAULT 'succeeded'"),
+        ("error", "TEXT NOT NULL DEFAULT ''"),
+        ("requested_model", "TEXT NOT NULL DEFAULT ''"),
+        ("used_fallback", "INTEGER NOT NULL DEFAULT 0"),
     ),
     "ai_pending": (
         ("request_digest", "TEXT NOT NULL DEFAULT ''"),
@@ -149,6 +160,15 @@ def migrate(conn: sqlite3.Connection) -> int:
         ):
             conn.execute(index)
         _mark(conn, 3)
+    if 4 not in applied:
+        for column, definition in COLUMNS["ai_runs"]:
+            _ensure_column(conn, "ai_runs", column, definition)
+        for index in (
+            "CREATE INDEX IF NOT EXISTS idx_ai_runs_status ON ai_runs(status, created_at)",
+            "CREATE INDEX IF NOT EXISTS idx_ai_runs_capability ON ai_runs(capability, created_at)",
+        ):
+            conn.execute(index)
+        _mark(conn, 4)
     return LATEST
 
 

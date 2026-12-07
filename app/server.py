@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
-from . import ai, domain, ui
+from . import ai, domain, routing, ui
 from .store import Store
 
 STORE: Store | None = None
@@ -15,7 +15,7 @@ ID = r"([a-f0-9]{12})"
 
 
 def _json(data: object, code: int = 200) -> tuple[int, str, str]:
-    return code, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False, indent=2)
+    return code, "application/json; charset=utf-8", json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False)
 
 
 def _html(body: str, code: int = 200) -> tuple[int, str, str]:
@@ -23,7 +23,7 @@ def _html(body: str, code: int = 200) -> tuple[int, str, str]:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "ModelSwitch/0.2.0"
+    server_version = "ModelSwitch/0.2.1"
 
     def _send(self, code: int, content_type: str, body: str, headers: dict[str, str] | None = None) -> None:
         data = body.encode("utf-8")
@@ -128,6 +128,7 @@ class Handler(BaseHTTPRequestHandler):
                 "record": item,
                 "context": domain.policy_context(store.context_records()),
                 "runs": store.list_runs(item["id"]),
+                "route_runs": [run for run in store.list_runs(item["id"]) if run.get("capability") == "route"],
                 "boundary": {
                     "identity_authenticated": False,
                     "multi_tenant": False,
@@ -135,6 +136,8 @@ class Handler(BaseHTTPRequestHandler):
                     "supplier_price_live": False,
                     "screen_reader_tested": False,
                     "key_material_included": False,
+                    "route_execution_requires_confirmation": True,
+                    "route_failure_auto_fallback": False,
                 },
             }
             return self._send(*_json(data))
@@ -198,6 +201,18 @@ class Handler(BaseHTTPRequestHandler):
                     "",
                     {"Location": f"/app/policies/{item['id']}?msg={quote(label)}"},
                 )
+            match = re.fullmatch(r"/app/policies/" + ID + r"/route/preview", path)
+            if match:
+                item = self._record(match.group(1))
+                if not item:
+                    raise ValueError("策略不存在")
+                outcome = routing.preview(store, item, form)
+                return self._send(
+                    303,
+                    "text/plain; charset=utf-8",
+                    "",
+                    {"Location": f"/app/ai/pending/{outcome['pending']['id']}"},
+                )
             match = re.fullmatch(r"/app/policies/" + ID + r"/ai/(judge|explain|generate|observe)", path)
             if match:
                 item = self._record(match.group(1))
@@ -215,7 +230,11 @@ class Handler(BaseHTTPRequestHandler):
                 item = self._record(record_id)
                 if not item:
                     raise ValueError("策略不存在")
-                outcome = ai.confirm(store, match.group(1), item)
+                pending = store.get_pending(match.group(1), record_id)
+                if pending and pending.get("capability") == "route":
+                    outcome = routing.confirm(store, match.group(1), item)
+                else:
+                    outcome = ai.confirm(store, match.group(1), item)
                 if outcome["kind"] == "run":
                     return self._send(303, "text/plain; charset=utf-8", "", {"Location": f"/app/ai/runs/{outcome['run']['id']}"})
                 return self._send(
@@ -240,6 +259,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/app/settings/ai":
                 return self._send(*_html(ui.settings_page(store.get_settings(), error=str(exc)), 400))
             match = re.fullmatch(r"/app/policies/" + ID + r"/act", path)
+            if match:
+                item = self._record(match.group(1))
+                if item:
+                    return self._send(*_html(ui.detail_page(item, store.list_runs(item["id"]), None, error=str(exc)), 400))
+            match = re.fullmatch(r"/app/policies/" + ID + r"/route/preview", path)
             if match:
                 item = self._record(match.group(1))
                 if item:

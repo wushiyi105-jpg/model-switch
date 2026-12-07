@@ -22,7 +22,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from app import ai, domain, server
+from app import ai, domain, routing, server
 from app.store import Store
 
 SECRET = "sk-evidence-secret"
@@ -61,15 +61,27 @@ class FakeModel:
         self.calls = 0
         self.targets: list[str] = []
         self.key_seen = False
+        self.fail_models = {"failing-fast"}
 
-    def response(self, messages: list[dict]) -> dict:
+    def response(self, messages: list[dict], model: str) -> dict | str:
         system = messages[0].get("content", "")
+        if "路由执行的目标模型" in system:
+            return f"合成路由结果：{model} 已处理用户输入。"
         user = json.loads(messages[1].get("content", "{}"))
         if '"action":"list_excluded' in system:
             history = user.get("history") or []
-            step = len(history)
-            action = ["list_excluded", "cost_compare", "finish"][min(step, 2)]
-            return {"action": action, "args": {}, "reason": f"合成观察第 {step + 1} 步"}
+            branch = str((user.get("user_input") or {}).get("branch", "excluded"))
+            if not history:
+                action = "cost_compare" if branch == "cost" else "list_excluded"
+                args = {}
+            elif history[-1]["tool"] == "list_excluded":
+                excluded = history[-1]["result"].get("excluded") or []
+                action = "model_detail" if excluded else "finish"
+                args = {"name": excluded[0]["name"]} if excluded else {}
+            else:
+                action = "finish"
+                args = {}
+            return {"action": action, "args": args, "reason": f"合成观察第 {len(history) + 1} 步：{action}"}
         if '"verdict"' in system:
             return {
                 "verdict": "usable",
@@ -104,7 +116,17 @@ class Handler(BaseHTTPRequestHandler):
             type(self).fake.key_seen = True
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length).decode("utf-8"))
-        content = json.dumps(type(self).fake.response(payload["messages"]), ensure_ascii=False)
+        model = str(payload.get("model", ""))
+        if model in type(self).fake.fail_models:
+            body = json.dumps({"error": {"message": f"合成失败：{model}"}}).encode("utf-8")
+            self.send_response(502)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        content_value = type(self).fake.response(payload["messages"], model)
+        content = content_value if isinstance(content_value, str) else json.dumps(content_value, ensure_ascii=False)
         body = json.dumps(
             {
                 "choices": [{"message": {"content": content}}],
@@ -179,6 +201,16 @@ def main() -> None:
         domain.KIND,
         policy_b_payload,
         domain.act({"result": domain.create(policy_b_payload), "payload": policy_b_payload}, "approve", {"note": "罗总"}),
+    )
+    route_payload = policy_payload("主选失败与备选演练")
+    route_payload["models"] = (
+        "failing-fast | vision | 0.001 | 800 | 8192 | 72\n"
+        "recover-smart | vision | 0.010 | 1500 | 32768 | 88"
+    )
+    route_policy = store.save(
+        domain.KIND,
+        route_payload,
+        domain.act({"result": domain.create(route_payload), "payload": route_payload}, "approve", {"note": "罗总"}),
     )
     blocked_payload = policy_payload("低成本文档抽取", "0.0001")
     blocked = store.save(domain.KIND, blocked_payload, domain.create(blocked_payload))
@@ -288,15 +320,25 @@ def main() -> None:
         if generate_outcome["kind"] != "run":
             raise RuntimeError("generate confirmation did not finish")
 
-        observe_pending = ai.preview(store, policy_a, "observe")["pending"]
-        tools = []
-        outcome = ai.confirm(store, observe_pending["id"], policy_a)
-        while outcome["kind"] == "pending":
-            tools.append(outcome["tool"])
-            outcome = ai.confirm(store, outcome["pending"]["id"], policy_a)
-        observe_run = outcome["run"]
-        tools.extend(step["tool"] for step in observe_run["output"].get("steps", []) if step["tool"] not in tools)
+        def run_observe(branch: str):
+            observe_pending = ai.preview(store, policy_a, "observe", {"branch": branch})["pending"]
+            tools = []
+            evidence = {}
+            outcome = ai.confirm(store, observe_pending["id"], policy_a)
+            while outcome["kind"] == "pending":
+                tools.append(outcome["tool"])
+                history = outcome["pending"].get("tool_history", [])
+                if history:
+                    evidence[history[-1]["tool"]] = sorted(history[-1]["result"].keys())
+                outcome = ai.confirm(store, outcome["pending"]["id"], policy_a)
+            observe_run = outcome["run"]
+            tools.extend(step["tool"] for step in observe_run["output"].get("steps", []) if step["tool"] not in tools)
+            return observe_run, tools, evidence
+
+        observe_run, tools, observe_evidence = run_observe("excluded")
+        cost_run, cost_tools, cost_evidence = run_observe("cost")
         shot("18-observe-final-run-1280.png", f"/app/ai/runs/{observe_run['id']}", 1280, 900)
+        shot("18b-observe-cost-run-1280.png", f"/app/ai/runs/{cost_run['id']}", 1280, 900)
         shot("11-ai-audit-1280.png", "/app/ai", 1280, 900)
 
         shot("19-workbench-390.png", "/app", 390, 844)
@@ -380,6 +422,36 @@ def main() -> None:
             {"name": target.name, "path": f"/app/ai/pending/{drift_pending['id']}/confirm", "bytes": target.stat().st_size, "sha256": sha256(target), "width": dimension[0], "height": dimension[1]}
         )
         page.close()
+
+        route_item = store.get(route_policy["id"])
+        shot("25-route-approved-1280.png", f"/app/policies/{route_item['id']}", 1280, 1100)
+        main_pending = routing.preview(store, route_item, {"input_text": "请把这段客服对话整理成三条行动项"})["pending"]
+        main_fail = routing.confirm(store, main_pending["id"], route_item)["run"]
+        shot("26-route-main-failure-1280.png", f"/app/ai/runs/{main_fail['id']}", 1280, 900)
+        fallback_pending = routing.preview(
+            store,
+            route_item,
+            {"input_text": "请把这段客服对话整理成三条行动项", "model_name": "recover-smart"},
+        )["pending"]
+        shot("27-route-fallback-pending-1280.png", f"/app/ai/pending/{fallback_pending['id']}", 1280, 900)
+        fallback_run = routing.confirm(store, fallback_pending["id"], route_item)["run"]
+        shot("28-route-fallback-success-1280.png", f"/app/ai/runs/{fallback_run['id']}", 1280, 900)
+
+        route_export_url = base + f"/app/policies/{route_item['id']}/export"
+        with urllib.request.urlopen(route_export_url, timeout=10) as response:
+            route_export_bytes = response.read()
+        route_export_path = out / "exports" / "route-policy-export.json"
+        route_export_path.parent.mkdir(parents=True, exist_ok=True)
+        route_export_path.write_bytes(route_export_bytes)
+        route_export_data = json.loads(route_export_bytes)
+        files.append(
+            {
+                "name": "route-policy-export.json",
+                "path": f"/app/policies/{route_item['id']}/export",
+                "bytes": route_export_path.stat().st_size,
+                "sha256": sha256(route_export_path),
+            }
+        )
         browser.close()
 
     app_httpd.shutdown()
@@ -409,8 +481,30 @@ def main() -> None:
             "confirm_hidden": "确认并发送" not in drift_html,
         },
         "observe_branches": {
-            "tools": tools,
-            "step_count": len(observe_run["output"].get("steps", [])),
+            "excluded": {
+                "tools": tools,
+                "step_count": len(observe_run["output"].get("steps", [])),
+                "tool_result_keys": observe_evidence,
+            },
+            "cost": {
+                "tools": cost_tools,
+                "step_count": len(cost_run["output"].get("steps", [])),
+                "tool_result_keys": cost_evidence,
+            },
+        },
+        "route_execution": {
+            "main_status": main_fail["status"],
+            "main_requested_model": main_fail["requested_model"],
+            "main_actual_model": main_fail["model"],
+            "main_used_fallback": main_fail["used_fallback"],
+            "fallback_status": fallback_run["status"],
+            "fallback_requested_model": fallback_run["requested_model"],
+            "fallback_actual_model": fallback_run["model"],
+            "fallback_used_fallback": fallback_run["used_fallback"],
+            "auto_fallback": False,
+            "route_runs": len([run for run in store.list_runs(route_item["id"]) if run.get("capability") == "route"]),
+            "export_route_runs": len(route_export_data.get("route_runs", [])),
+            "export_auto_fallback": route_export_data["boundary"]["route_failure_auto_fallback"],
         },
         "local_runs": store.run_counts()["local"],
         "byok_runs": store.run_counts()["byok"],
@@ -423,7 +517,7 @@ def main() -> None:
     }
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary.cleanup()
-    print(json.dumps({key: manifest[key] for key in ("version", "synthetic_model_calls", "drift_blocked", "observe_branches", "local_runs", "byok_runs")}, ensure_ascii=False))
+    print(json.dumps({key: manifest[key] for key in ("version", "synthetic_model_calls", "drift_blocked", "observe_branches", "route_execution", "local_runs", "byok_runs")}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

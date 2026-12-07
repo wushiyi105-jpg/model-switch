@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 TITLE = "Model Switch"
 TAGLINE = "按能力、成本、延迟与上下文窗口选模型，并把为什么选它留成可回查的路由证据。"
 KIND = "route_policy"
@@ -115,6 +116,8 @@ def _number(value: Any, label: str, low: float, high: float, *, integer: bool = 
         parsed = float(str(value).strip())
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{label}必须是数字") from exc
+    if not math.isfinite(parsed):
+        raise ValueError(f"{label}必须是有限数字，不能是 NaN 或无穷大")
     if parsed < low or parsed > high:
         raise ValueError(f"{label}必须在 {low:g} 到 {high:g} 之间")
     return int(parsed) if integer else parsed

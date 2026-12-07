@@ -28,7 +28,7 @@ STATUS_CLASS = {
     "stale": "warn",
 }
 
-CAP_LABELS = {"judge": "判断", "explain": "解释", "generate": "生成", "observe": "观察"}
+CAP_LABELS = {"judge": "判断", "explain": "解释", "generate": "生成", "observe": "观察", "route": "路由执行"}
 
 
 def e(value: Any) -> str:
@@ -239,7 +239,7 @@ def landing() -> str:
 <section class="grid three">
   <div class="card"><h3>硬约束先过滤</h3><p class="muted">能力、成本、延迟、上下文窗口、质量下限逐项校验，不把“便宜”误当成“可用”。</p></div>
   <div class="card"><h3>理由可回查</h3><p class="muted">每个被淘汰模型都保留原因；主选、备选、升级模型与请求 ID 一起进入导出。</p></div>
-  <div class="card"><h3>外发可确认</h3><p class="muted">判断、解释、生成、观察先走本地规则；切到 BYOK 后，请求先预览，再逐次确认。</p></div>
+  <div class="card"><h3>外发可确认</h3><p class="muted">本地规则只做约束筛选；要模型实际处理业务输入，先配置 BYOK，再预览目的地并逐次确认。</p></div>
 </section>
 """
     return layout("先约束，再路由", body, "/app")
@@ -384,6 +384,26 @@ def _run_rows(runs: list[dict[str, Any]]) -> str:
     return f'<ul class="timeline">{"".join(items)}</ul>'
 
 
+def _route_rows(runs: list[dict[str, Any]]) -> str:
+    routes = [run for run in runs if run.get("capability") == "route"]
+    if not routes:
+        return '<div class="empty">还没有实际路由请求。采用策略后可预览并确认一次。</div>'
+    rows = []
+    for run in routes[:10]:
+        status = str(run.get("status") or run.get("output", {}).get("status") or "succeeded")
+        rows.append(
+            f'<tr><td><a href="/app/ai/runs/{e(run["id"])}">{e(status)}</a></td>'
+            f'<td>{e(run.get("model", ""))}</td><td>{e(run.get("requested_model", ""))}</td>'
+            f'<td>{"是" if run.get("used_fallback") else "否"}</td><td>{run.get("latency_ms", 0)}ms</td>'
+            f'<td class="hide-sm">{e(run.get("created_at", ""))}</td></tr>'
+        )
+    return (
+        '<div class="table-wrap"><table><thead><tr><th>状态</th><th>实际模型</th><th>请求模型</th>'
+        '<th>用户选备选</th><th>耗时</th><th class="hide-sm">时间</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table></div>'
+    )
+
+
 def detail_page(
     item: dict[str, Any],
     runs: list[dict[str, Any]],
@@ -414,9 +434,28 @@ def detail_page(
     if pending:
         pending_panel = (
             f'<div class="card" style="border-color:#d7b36d"><h3>有待确认请求</h3>'
-            f'<p class="muted">{e(pending.get("capability", ""))} · {e(pending.get("created_at", ""))}</p>'
+            f'<p class="muted">{e(CAP_LABELS.get(pending.get("capability", ""), pending.get("capability", "")))} · '
+            f'{e(pending.get("created_at", ""))}</p>'
             f'<a class="btn small" href="/app/ai/pending/{e(pending["id"])}">查看并逐次确认</a></div>'
         )
+    if result.get("status") == "approved" and result.get("selected"):
+        targets = [result.get("selected")] + ([result.get("fallback")] if result.get("fallback") else [])
+        target_options = "".join(
+            f'<option value="{e(name)}">{e("主选" if name == result.get("selected") else "备选")} · {e(name)}</option>'
+            for name in targets
+        )
+        route_panel = f"""
+<div class="section-head"><h2>执行路由请求</h2><span class="meta">先预览目的地，再逐次确认</span></div>
+<form class="panel form-card" method="post" action="/app/policies/{e(item['id'])}/route/preview">
+  <label>发送给<select name="model_name">{target_options}</select></label>
+  <label>业务输入<textarea name="input_text" rows="5" required placeholder="把要交给主选模型处理的任务原样贴在这里"></textarea></label>
+  <p class="meta">执行使用模型设置中的 BYOK 端点与 Key，模型名取本策略的主选或备选。失败只记录为失败，不会自动换模型。</p>
+  <div class="actions"><button class="btn" type="submit">预览路由请求</button></div>
+</form>"""
+    elif result.get("selected"):
+        route_panel = '<div class="card"><h3>执行路由请求</h3><p class="muted">先点上方“采用这条路由”，再执行实际请求。</p></div>'
+    else:
+        route_panel = '<div class="card"><h3>执行路由请求</h3><p class="muted">没有可用候选，不能执行。</p></div>'
     history = "".join(
         f'<li>{e(row.get("at", ""))} · {e(row.get("selected", ""))} · {e(row.get("status", ""))}</li>'
         for row in result.get("history", [])
@@ -441,6 +480,8 @@ def detail_page(
 <div class="section-head"><h2>四项模型能力</h2><span class="meta">本地规则或 BYOK 逐次确认</span></div>
 <section class="grid two">{ai_forms}</section>
 {pending_panel}
+{route_panel}
+<div class="section-head"><h2>实际路由执行记录</h2><span class="meta">失败不会自动切换模型</span></div>{_route_rows(runs)}
 <div class="section-head"><h2>AI 运行</h2><a href="/app/ai">全部记录 →</a></div>{_run_rows(runs)}
 <div class="section-head"><h3>重新路由历史</h3></div><ul class="timeline">{history}</ul>
 <details><summary>查看原始策略快照</summary><pre>{_json(domain.snapshot(result))}</pre></details>
@@ -452,15 +493,16 @@ def ai_page(runs: list[dict[str, Any]], counts: dict[str, int]) -> str:
     rows = "".join(
         f'<tr><td><a href="/app/ai/runs/{e(run["id"])}">{e(CAP_LABELS.get(run["capability"], run["capability"]))}</a></td>'
         f"<td>{e(run.get('record_id', ''))}</td><td>{e(run.get('provider', ''))}</td>"
-        f"<td>{e(run.get('model', ''))}</td><td>{run.get('latency_ms', 0)}ms</td>"
+        f"<td>{e(run.get('model', ''))}</td><td>{e(run.get('status', 'succeeded'))}</td>"
+        f"<td>{run.get('latency_ms', 0)}ms</td>"
         f"<td class='hide-sm'>{e(run.get('created_at', ''))}</td></tr>"
         for run in runs
-    ) or '<tr><td colspan="6">还没有 AI 运行记录。</td></tr>'
+    ) or '<tr><td colspan="7">还没有 AI 运行记录。</td></tr>'
     body = f"""
 <div class="section-head" style="margin-top:26px"><div><div class="eyebrow">AI audit</div><h1 style="font-size:40px;margin:4px 0 0">AI 运行记录</h1></div>
 <a class="btn secondary" href="/app">返回工作台</a></div>
-<p class="lede">本地 {counts.get('local', 0)} 次 · BYOK {counts.get('byok', 0)} 次 · 共 {counts.get('total', 0)} 次。BYOK 调用必须从待确认页发起。</p>
-<div class="table-wrap"><table><thead><tr><th>能力</th><th>策略 ID</th><th>来源</th><th>模型</th><th>耗时</th><th class="hide-sm">时间</th></tr></thead><tbody>{rows}</tbody></table></div>
+<p class="lede">本地 {counts.get('local', 0)} 次 · BYOK {counts.get('byok', 0)} 次 · 共 {counts.get('total', 0)} 次。BYOK 调用与路由执行必须从待确认页发起。</p>
+<div class="table-wrap"><table><thead><tr><th>能力</th><th>策略 ID</th><th>来源</th><th>模型</th><th>状态</th><th>耗时</th><th class="hide-sm">时间</th></tr></thead><tbody>{rows}</tbody></table></div>
 """
     return layout("AI 运行记录", body, "/app/ai")
 
@@ -468,6 +510,21 @@ def ai_page(runs: list[dict[str, Any]], counts: dict[str, int]) -> str:
 def run_detail(run: dict[str, Any]) -> str:
     output = run.get("output", {})
     output_title = output.get("title") or output.get("summary") or output.get("verdict") or run.get("capability")
+    if run.get("capability") == "route":
+        output_title = "路由执行失败" if str(run.get("status") or output.get("status")) == "failed" else "路由执行结果"
+    route_panel = ""
+    if run.get("capability") == "route":
+        status = str(run.get("status") or output.get("status") or "succeeded")
+        if status == "succeeded":
+            route_panel = f"""<div class="panel"><h3>路由执行结果</h3>
+  <p class="meta">实际模型 {e(run.get('model', ''))} · 请求模型 {e(run.get('requested_model', ''))} ·
+  {'用户明确选择备选' if run.get('used_fallback') else '主选'} · {run.get('latency_ms', 0)}ms</p>
+  <pre>{e(output.get('content', ''))}</pre></div>"""
+        else:
+            route_panel = f"""<div class="panel" style="border-color:#9c4f36"><h3>路由执行失败</h3>
+  <p class="meta">请求模型 {e(run.get('requested_model', run.get('model', '')))} · {run.get('latency_ms', 0)}ms</p>
+  <p class="alert" role="alert">{e(run.get('error') or output.get('error', ''))}</p>
+  <p class="muted">本次没有自动切换到备选模型，也没有自动重试。请回到策略页，明确选择备选后重新预览并确认。</p></div>"""
     body = f"""
 <div class="section-head" style="margin-top:24px"><div><div class="eyebrow">{e(run.get('provider', ''))} · {e(run.get('capability', ''))}</div>
 <h1 style="font-size:38px;margin:4px 0 0">{e(output_title)}</h1></div>
@@ -477,6 +534,7 @@ def run_detail(run: dict[str, Any]) -> str:
   <p class="meta">{run.get('latency_ms', 0)}ms · {run.get('input_tokens', 0)}→{run.get('output_tokens', 0)} tokens · {e(run.get('created_at', ''))}</p></div>
   <div class="panel"><h3>输出</h3><pre>{_json(output)}</pre></div>
 </section>
+{route_panel}
 <div class="section-head"><h3>输入与请求快照</h3></div><pre>{_json(run.get('input', {}))}</pre>
 """
     return layout("AI 运行详情", body, "/app/ai")
@@ -484,6 +542,13 @@ def run_detail(run: dict[str, Any]) -> str:
 
 def pending_page(pending: dict[str, Any], record: dict[str, Any], error: str = "") -> str:
     result = record["result"]
+    is_route = pending.get("capability") == "route"
+    pending_label = "路由执行请求" if is_route else "模型请求"
+    route_note = (
+        f"<p class=\"muted\">模型名取自主选/备选。失败只记录为失败，不会自动切换或重试。</p>"
+        if is_route
+        else ""
+    )
     if pending.get("status", "pending") == "pending":
         actions = f"""<form method="post" action="/app/ai/pending/{e(pending['id'])}/confirm">
     <input type="hidden" name="record_id" value="{e(record['id'])}">
@@ -500,7 +565,8 @@ def pending_page(pending: dict[str, Any], record: dict[str, Any], error: str = "
     body = f"""
 <div class="section-head" style="margin-top:24px"><div><div class="eyebrow">Confirmation required</div>
 <h1 style="font-size:40px;margin:4px 0 0">确认后再外发</h1></div>{_badge(pending.get('status', 'pending'))}</div>
-<p class="lede">这是发给 {e(pending.get('model', ''))} 的一次请求。确认前不会发起网络请求；配置、策略或发送内容发生变化时，原确认会作废。</p>
+<p class="lede">这是一次发给 {e(pending.get('model', ''))} 的{pending_label}。确认前不会发起网络请求；配置、策略或发送内容发生变化时，原确认会作废。</p>
+{route_note}
 <section class="grid two">
   <div class="panel"><h3>请求预览</h3><pre>{e(pending.get('preview', ''))}</pre>
   <p class="meta">端点 {e(pending.get('request_json', {}).get('endpoint', ''))}</p>
@@ -531,7 +597,7 @@ def settings_page(settings: dict[str, Any], message: str = "", error: str = "") 
 <form class="panel form-card" method="post" action="/app/settings/ai">
   <label>模式<select name="mode"><option value="local"{selected_local}>本地规则（不发网络请求）</option><option value="byok"{selected_byok}>BYOK（OpenAI 兼容端点）</option></select></label>
   <label>基础地址<input name="base_url" value="{e(settings.get('base_url', ''))}" placeholder="https://api.openai.com/v1"></label>
-  <label>模型名<input name="model_name" value="{e(settings.get('model_name', ''))}" placeholder="gpt-4o-mini"></label>
+  <label>模型名（四项能力的默认模型）<input name="model_name" value="{e(settings.get('model_name', ''))}" placeholder="gpt-4o-mini"></label>
   <div class="form-row">
     <label>超时秒数<input name="timeout_seconds" type="number" min="1" max="60" value="{e(settings.get('timeout_seconds', 20))}"></label>
     <label>输出 tokens<input name="max_output_tokens" type="number" min="64" max="4000" value="{e(settings.get('max_output_tokens', 900))}"></label>
@@ -554,7 +620,8 @@ def help_page() -> str:
 <section class="grid two">
 <div class="card"><h3>路由规则</h3><p class="muted">先按任务能力、单次成本、延迟、上下文窗口和质量下限过滤；满足约束的候选按成本优先，成本相同再看延迟。主选之外保留最低延迟备选和最高质量升级模型。</p></div>
 <div class="card"><h3>证据边界</h3><p class="muted">成本、延迟、上下文和质量分来自人工输入，不是供应商实时报价；真实流量下需要重新测量。导出的请求 ID 和淘汰原因只证明当时用了什么参数，不证明供应商未来价格。</p></div>
-<div class="card"><h3>BYOK 外发</h3><p class="muted">切换到 BYOK 后，四项能力先创建待确认请求，展示端点、模型、消息数、输出上限、策略版本与摘要；确认后才发起一次请求。配置或策略变化会让原确认作废。</p></div>
+<div class="card"><h3>BYOK 外发</h3><p class="muted">切换到 BYOK 后，四项能力与实际路由执行都先创建待确认请求，展示端点、模型、输入与输出上限；确认后才发起一次请求。配置或策略变化会让原确认作废。</p></div>
+<div class="card"><h3>路由执行</h3><p class="muted">采用策略后可把业务输入交给主选或备选。失败会留下运行记录，但不会自动换模型、不会自动重试；需要明确选择备选后重新预览确认。</p></div>
 <div class="card"><h3>不声称</h3><p class="muted">当前是单机单用户工作台，不做多租户认证、权限隔离、真实账单对账、供应商 SLA 保证或屏幕阅读器全量验收。</p></div>
 </section>
 """

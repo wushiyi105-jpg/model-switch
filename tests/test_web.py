@@ -77,7 +77,7 @@ class WebTest(unittest.TestCase):
                 self.assertIn(needle, body)
         status, _, body = self.request("GET", "/api/health")
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["version"], "0.2.0")
+        self.assertEqual(json.loads(body)["version"], "0.2.1")
 
     def test_create_detail_and_export_without_key(self):
         policy_id = self.create_policy()
@@ -151,6 +151,48 @@ class WebTest(unittest.TestCase):
         status, _, body = self.request("GET", "/app/ai")
         self.assertEqual(status, 200)
         self.assertIn(run_id, body)
+
+    def test_route_execution_preview_and_recorded_failure_without_auto_fallback(self):
+        policy_id = self.create_policy()
+        self.request("POST", f"/app/policies/{policy_id}/act", {"action": "approve", "note": "罗总"})
+        status, _, body = self.request("GET", f"/app/policies/{policy_id}")
+        self.assertEqual(status, 200)
+        self.assertIn("执行路由请求", body)
+        self.assertIn("预览路由请求", body)
+        self.request(
+            "POST",
+            "/app/settings/ai",
+            {
+                "mode": "byok",
+                "base_url": "http://127.0.0.1:9/v1",
+                "model_name": "synthetic-model",
+                "timeout_seconds": "2",
+                "max_output_tokens": "600",
+                "daily_limit": "20",
+                "api_key": "sk-test-secret",
+            },
+        )
+        status, location, _ = self.request(
+            "POST", f"/app/policies/{policy_id}/route/preview", {"input_text": "合成路由输入"}
+        )
+        self.assertEqual(status, 303)
+        pending_id = location.rsplit("/", 1)[-1]
+        status, _, body = self.request("GET", f"/app/ai/pending/{pending_id}")
+        self.assertEqual(status, 200)
+        self.assertIn("路由执行请求", body)
+        self.assertIn("fast-vision", body)
+        self.assertNotIn("sk-test-secret", body)
+        status, location, _ = self.request(
+            "POST", f"/app/ai/pending/{pending_id}/confirm", {"record_id": policy_id}
+        )
+        self.assertEqual(status, 303)
+        self.assertIn("/app/ai/runs/", location)
+        run_id = location.rsplit("/", 1)[-1]
+        status, _, body = self.request("GET", f"/app/ai/runs/{run_id}")
+        self.assertEqual(status, 200)
+        self.assertIn("路由执行失败", body)
+        self.assertIn("没有自动切换", body)
+        self.assertIn("fast-vision", body)
 
     def test_actions_and_cancel(self):
         policy_id = self.create_policy()

@@ -98,6 +98,27 @@ class DomainTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "不存在"):
             domain.run_tool(item, "model_detail", {"name": "missing"})
 
+    def test_non_finite_numbers_are_rejected(self):
+        cases = [
+            ("budget", "nan", "有限数字"),
+            ("budget", "inf", "有限数字"),
+            ("latency_sla", "1e309", "有限数字"),
+            ("context_tokens", "-inf", "有限数字"),
+            ("quality_floor", "NaN", "有限数字"),
+            ("models", "fast | vision | nan | 100 | 8192 | 70", "有限数字"),
+            ("models", "fast | vision | 0.1 | inf | 8192 | 70", "有限数字"),
+        ]
+        for field, value, expected in cases:
+            with self.subTest(field=field, value=value):
+                with self.assertRaisesRegex(ValueError, expected):
+                    domain.create(payload(**{field: value}))
+
+    def test_scientific_notation_is_accepted(self):
+        result = domain.create(payload(budget="2e-2", models="fast | vision | 1e-3 | 8e2 | 8192 | 70"))
+        self.assertEqual(result["selected"], "fast")
+        self.assertAlmostEqual(result["budget"], 0.02)
+        self.assertAlmostEqual(result["models"][0]["cost"], 0.001)
+
     def test_context_and_snapshot_digest_are_stable(self):
         result = domain.create(payload())
         item = {"id": "a" * 12, "result": result, "version": 0}

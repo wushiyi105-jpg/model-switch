@@ -515,7 +515,16 @@ class Store:
                 reasons.append("发送消息")
             if pending_request.get("endpoint") != model_module.endpoint(settings["base_url"]):
                 reasons.append("目标端点")
-            if pending_request.get("model") != settings["model_name"]:
+            if row["capability"] == "route":
+                route_result = json.loads(record["result"])
+                allowed_models = {
+                    str(route_result.get("selected") or ""),
+                    str(route_result.get("fallback") or ""),
+                }
+                allowed_models.discard("")
+                if pending_request.get("model") not in allowed_models:
+                    reasons.append("路由目标模型")
+            elif pending_request.get("model") != settings["model_name"]:
                 reasons.append("目标模型")
             try:
                 request_max_tokens = int(pending_request.get("max_tokens"))
@@ -610,6 +619,10 @@ class Store:
         input_tokens: int,
         output_tokens: int,
         input_data: dict[str, Any] | None = None,
+        status: str = "succeeded",
+        error: str = "",
+        requested_model: str = "",
+        used_fallback: bool = False,
     ) -> dict[str, Any]:
         conn = self._conn()
         try:
@@ -627,8 +640,8 @@ class Store:
             run_id = uuid.uuid4().hex[:12]
             conn.execute(
                 "INSERT INTO ai_runs (id, record_id, capability, input, output, provider, model, "
-                "latency_ms, input_tokens, output_tokens, created_at) "
-                "VALUES (?, ?, ?, ?, ?, 'byok', ?, ?, ?, ?, ?)",
+                "latency_ms, input_tokens, output_tokens, status, error, requested_model, used_fallback, created_at) "
+                "VALUES (?, ?, ?, ?, ?, 'byok', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     run_id,
                     claimed["record_id"],
@@ -639,6 +652,10 @@ class Store:
                     max(0, latency_ms),
                     max(0, input_tokens),
                     max(0, output_tokens),
+                    status,
+                    error[:1000],
+                    requested_model or model,
+                    1 if used_fallback else 0,
                     _now(),
                 ),
             )
@@ -658,6 +675,71 @@ class Store:
         run = self.get_run(run_id)
         if not run:
             raise ValueError("AI 运行写入失败")
+        return run
+
+    def finish_route_failure(
+        self,
+        claimed: dict[str, Any],
+        *,
+        error: str,
+        latency_ms: int,
+        requested_model: str,
+        used_fallback: bool = False,
+    ) -> dict[str, Any]:
+        """Persist a failed route attempt without retrying or switching models."""
+        conn = self._conn()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._assert_claim_current(conn, claimed)
+            except ValueError as exc:
+                conn.execute(
+                    "UPDATE ai_pending SET status='superseded', error=?, finished_at=?, claim_token='' "
+                    "WHERE id=? AND status='running' AND claim_token=?",
+                    (str(exc)[:1000], _now(), claimed["id"], claimed["claim_token"]),
+                )
+                conn.commit()
+                raise
+            run_id = uuid.uuid4().hex[:12]
+            output = {
+                "status": "failed",
+                "error": error[:1000],
+                "requested_model": requested_model,
+                "used_fallback": bool(used_fallback),
+            }
+            conn.execute(
+                "INSERT INTO ai_runs (id, record_id, capability, input, output, provider, model, "
+                "latency_ms, input_tokens, output_tokens, status, error, requested_model, used_fallback, created_at) "
+                "VALUES (?, ?, 'route', ?, ?, 'byok', ?, ?, 0, 0, 'failed', ?, ?, ?, ?)",
+                (
+                    run_id,
+                    claimed["record_id"],
+                    json.dumps(claimed["payload"], ensure_ascii=False),
+                    json.dumps(output, ensure_ascii=False),
+                    requested_model,
+                    max(0, latency_ms),
+                    error[:1000],
+                    requested_model,
+                    1 if used_fallback else 0,
+                    _now(),
+                ),
+            )
+            cursor = conn.execute(
+                "UPDATE ai_pending SET status='failed', error=?, finished_at=?, claim_token='', run_id=? "
+                "WHERE id=? AND status='running' AND claim_token=?",
+                (error[:1000], _now(), run_id, claimed["id"], claimed["claim_token"]),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("模型请求已被取消或重复确认，失败结果未写入")
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        run = self.get_run(run_id)
+        if not run:
+            raise ValueError("路由失败记录写入失败")
         return run
 
     def finish_pending_and_create_next(
@@ -831,6 +913,7 @@ class Store:
         data = dict(row)
         data["input"] = json.loads(data["input"])
         data["output"] = json.loads(data["output"])
+        data["used_fallback"] = bool(data.get("used_fallback"))
         return data
 
     def list_runs(self, record_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
@@ -850,6 +933,7 @@ class Store:
             data = dict(row)
             data["input"] = json.loads(data["input"])
             data["output"] = json.loads(data["output"])
+            data["used_fallback"] = bool(data.get("used_fallback"))
             result.append(data)
         return result
 

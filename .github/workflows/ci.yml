@@ -82,10 +82,10 @@ jobs:
           import json
           from pathlib import Path
           m = json.loads(Path("ui-evidence/manifest.json").read_text(encoding="utf-8"))
-          assert m["version"] == "0.2.0", m["version"]
+          assert m["version"] == "0.2.1", m["version"]
           assert m["horizontal_overflow"] is False
           assert m["real_model_sent"] is False
-          assert m["synthetic_model_calls"] == 6, m["synthetic_model_calls"]
+          assert m["synthetic_model_calls"] == 10, m["synthetic_model_calls"]
           assert m["key_leak"] is False
           assert m["synthetic_key_seen"] is True
           assert m["drift_blocked"]["http_status"] == 409
@@ -94,12 +94,21 @@ jobs:
           assert m["drift_blocked"]["result"] == "blocked_before_send"
           assert m["drift_blocked"]["confirm_hidden"] is True
           assert all(item["path"] == "/v1/chat/completions" for item in m["synthetic_http_targets"]), m["synthetic_http_targets"]
-          assert m["observe_branches"]["tools"] == ["list_excluded", "cost_compare", "finish"], m["observe_branches"]
+          assert m["observe_branches"]["excluded"]["tools"] == ["list_excluded", "model_detail", "finish"], m["observe_branches"]
+          assert m["observe_branches"]["cost"]["tools"] == ["cost_compare", "finish"], m["observe_branches"]
+          assert m["observe_branches"]["excluded"]["tool_result_keys"]["list_excluded"] == ["excluded", "summary"], m["observe_branches"]
+          assert m["observe_branches"]["cost"]["tool_result_keys"]["cost_compare"] == ["candidates", "gaps", "summary"], m["observe_branches"]
           assert m["local_runs"] == 4, m["local_runs"]
-          assert m["byok_runs"] == 4, m["byok_runs"]
+          assert m["byok_runs"] == 7, m["byok_runs"]
+          assert m["route_execution"]["main_status"] == "failed", m["route_execution"]
+          assert m["route_execution"]["fallback_status"] == "succeeded", m["route_execution"]
+          assert m["route_execution"]["auto_fallback"] is False, m["route_execution"]
+          assert m["route_execution"]["route_runs"] == 2, m["route_execution"]
+          assert m["route_execution"]["export_route_runs"] == 2, m["route_execution"]
+          assert m["route_execution"]["export_auto_fallback"] is False, m["route_execution"]
           assert m["export_key_material_included"] is False
           assert m["export_selected"] == "fast-vision"
-          assert len(m["files"]) >= 25, len(m["files"])
+          assert len(m["files"]) >= 30, len(m["files"])
           print("evidence ok", len(m["files"]), m["synthetic_model_calls"])
           PY
       - name: Upload UI evidence
