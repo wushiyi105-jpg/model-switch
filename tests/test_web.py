@@ -136,6 +136,7 @@ class WebTest(unittest.TestCase):
         )
         self.assertEqual(status, 409)
         self.assertIn("已变化", body)
+        self.assertNotIn("确认并发送", body)
         self.assertEqual(self.store.get_pending(pending_id)["status"], "stale")
 
     def test_local_ai_creates_run_and_audit_page(self):

@@ -92,6 +92,7 @@ jobs:
           assert m["drift_blocked"]["model_calls_after"] == m["drift_blocked"]["model_calls_before"]
           assert m["drift_blocked"]["pending_status"] == "stale"
           assert m["drift_blocked"]["result"] == "blocked_before_send"
+          assert m["drift_blocked"]["confirm_hidden"] is True
           assert all(item["path"] == "/v1/chat/completions" for item in m["synthetic_http_targets"]), m["synthetic_http_targets"]
           assert m["observe_branches"]["tools"] == ["list_excluded", "cost_compare", "finish"], m["observe_branches"]
           assert m["local_runs"] == 4, m["local_runs"]

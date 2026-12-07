@@ -484,6 +484,19 @@ def run_detail(run: dict[str, Any]) -> str:
 
 def pending_page(pending: dict[str, Any], record: dict[str, Any], error: str = "") -> str:
     result = record["result"]
+    if pending.get("status", "pending") == "pending":
+        actions = f"""<form method="post" action="/app/ai/pending/{e(pending['id'])}/confirm">
+    <input type="hidden" name="record_id" value="{e(record['id'])}">
+    <p class="muted">点击确认即表示允许这次请求发往预览中的端点。不会自动重试，也不会把 Key 写入页面。</p>
+    <button class="btn" type="submit">确认并发送</button>
+  </form>
+  <form method="post" action="/app/ai/pending/{e(pending['id'])}/cancel" style="margin-top:10px">
+    <input type="hidden" name="record_id" value="{e(record['id'])}">
+    <button class="btn secondary" type="submit">取消请求</button>
+  </form>"""
+    else:
+        actions = f"""<p class="muted">这次确认已失效，不能继续发送。请回到策略页重新生成请求。</p>
+  <a class="btn secondary" href="/app/policies/{e(record['id'])}">返回策略</a>"""
     body = f"""
 <div class="section-head" style="margin-top:24px"><div><div class="eyebrow">Confirmation required</div>
 <h1 style="font-size:40px;margin:4px 0 0">确认后再外发</h1></div>{_badge(pending.get('status', 'pending'))}</div>
@@ -496,15 +509,7 @@ def pending_page(pending: dict[str, Any], record: dict[str, Any], error: str = "
   <p class="meta">配置摘要 <span class="mono">{e(pending.get('config_digest', ''))}</span></p>
   <p class="meta">策略版本 {pending.get('record_version', 0)} · {e(result.get('topic', ''))}</p></div>
   <div class="panel"><h3>确认操作</h3>
-  <form method="post" action="/app/ai/pending/{e(pending['id'])}/confirm">
-    <input type="hidden" name="record_id" value="{e(record['id'])}">
-    <p class="muted">点击确认即表示允许这次请求发往预览中的端点。不会自动重试，也不会把 Key 写入页面。</p>
-    <button class="btn" type="submit">确认并发送</button>
-  </form>
-  <form method="post" action="/app/ai/pending/{e(pending['id'])}/cancel" style="margin-top:10px">
-    <input type="hidden" name="record_id" value="{e(record['id'])}">
-    <button class="btn secondary" type="submit">取消请求</button>
-  </form></div>
+  {actions}</div>
 </section>
 <details><summary>查看完整请求消息</summary><pre>{_json(pending.get('messages', []))}</pre></details>
 <details><summary>查看已执行工具历史</summary><pre>{_json(pending.get('tool_history', []))}</pre></details>

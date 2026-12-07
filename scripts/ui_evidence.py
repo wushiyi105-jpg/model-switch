@@ -406,6 +406,7 @@ def main() -> None:
             "model_calls_after": after,
             "pending_status": store.get_pending(drift_pending["id"])["status"],
             "result": "blocked_before_send" if drift_status == 409 and after == before else "unexpected",
+            "confirm_hidden": "确认并发送" not in drift_html,
         },
         "observe_branches": {
             "tools": tools,
