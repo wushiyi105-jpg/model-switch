@@ -91,7 +91,7 @@ jobs:
           assert m["drift_blocked"]["http_status"] == 409
           assert m["drift_blocked"]["model_calls_after"] == m["drift_blocked"]["model_calls_before"]
           assert m["drift_blocked"]["pending_status"] == "stale"
-          assert "已变化" in m["drift_blocked"]["error"]
+          assert m["drift_blocked"]["result"] == "blocked_before_send"
           assert all(item["path"] == "/v1/chat/completions" for item in m["synthetic_http_targets"]), m["synthetic_http_targets"]
           assert m["observe_branches"]["tools"] == ["list_excluded", "cost_compare", "finish"], m["observe_branches"]
           assert m["local_runs"] == 4, m["local_runs"]

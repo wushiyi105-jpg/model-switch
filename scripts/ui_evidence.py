@@ -405,7 +405,7 @@ def main() -> None:
             "model_calls_before": before,
             "model_calls_after": after,
             "pending_status": store.get_pending(drift_pending["id"])["status"],
-            "error": "配置或策略变化后原确认作废" if "已变化" in drift_html else "unexpected",
+            "result": "blocked_before_send" if drift_status == 409 and after == before else "unexpected",
         },
         "observe_branches": {
             "tools": tools,
