@@ -545,7 +545,7 @@ def pending_page(pending: dict[str, Any], record: dict[str, Any], error: str = "
     is_route = pending.get("capability") == "route"
     pending_label = "路由执行请求" if is_route else "模型请求"
     route_note = (
-        f"<p class=\"muted\">模型名取自主选/备选。失败只记录为失败，不会自动切换或重试。</p>"
+        "<p class=\"muted\">模型名取自主选/备选。失败只记录为失败，不会自动切换或重试。</p>"
         if is_route
         else ""
     )
