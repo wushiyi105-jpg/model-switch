@@ -252,8 +252,8 @@ def main() -> None:
 
         page = browser.new_page(viewport={"width": 1280, "height": 900})
         page.goto(base + f"/app/ai/pending/{pending['id']}", wait_until="networkidle")
-        page.get_by_role("button", name="确认并发送").click()
-        page.wait_for_load_state("networkidle")
+        with page.expect_navigation(wait_until="networkidle"):
+            page.get_by_role("button", name="确认并发送").click()
         if "/app/ai/runs/" not in page.url:
             raise RuntimeError(f"judge confirmation did not finish: {page.url}")
         page.screenshot(path=str(out / "16-synthetic-judge-run-1280.png"), full_page=True)
@@ -269,8 +269,8 @@ def main() -> None:
         explain_pending = ai.preview(store, policy_a, "explain")["pending"]
         page = browser.new_page(viewport={"width": 1280, "height": 900})
         page.goto(base + f"/app/ai/pending/{explain_pending['id']}", wait_until="networkidle")
-        page.get_by_role("button", name="确认并发送").click()
-        page.wait_for_load_state("networkidle")
+        with page.expect_navigation(wait_until="networkidle"):
+            page.get_by_role("button", name="确认并发送").click()
         if "/app/ai/runs/" not in page.url:
             raise RuntimeError(f"explain confirmation did not finish: {page.url}")
         page.screenshot(path=str(out / "17-synthetic-explain-run-1280.png"), full_page=True)
@@ -324,8 +324,8 @@ def main() -> None:
             {"name": target.name, "path": "/app/policies/new", "bytes": target.stat().st_size, "sha256": sha256(target), "width": dimension[0], "height": dimension[1]}
         )
         page.get_by_role("button", name="计算并保存路由").focus()
-        page.keyboard.press("Enter")
-        page.wait_for_load_state("networkidle")
+        with page.expect_navigation(wait_until="networkidle"):
+            page.keyboard.press("Enter")
         page.screenshot(path=str(out / "23-keyboard-created-1280.png"), full_page=True)
         html_snapshots.append(page.content())
         overflow.append(page.evaluate("document.documentElement.scrollWidth > window.innerWidth"))
