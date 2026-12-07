@@ -167,6 +167,7 @@ class Store:
         items = self.context_records()
         return {
             "total": len(items),
+            "draft": sum(1 for item in items if item["result"].get("status") == "draft"),
             "routed": sum(1 for item in items if item["result"].get("status") == "routed"),
             "approved": sum(1 for item in items if item["result"].get("status") == "approved"),
             "blocked": sum(1 for item in items if item["result"].get("status") == "blocked"),
@@ -623,6 +624,7 @@ class Store:
         error: str = "",
         requested_model: str = "",
         used_fallback: bool = False,
+        record_result: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         conn = self._conn()
         try:
@@ -666,6 +668,13 @@ class Store:
             )
             if cursor.rowcount != 1:
                 raise ValueError("模型请求已被取消或重复确认，结果未写入")
+            if record_result is not None:
+                self._write_record_result(
+                    conn,
+                    claimed["record_id"],
+                    record_result,
+                    expected_version=int(claimed["record_version"]),
+                )
             conn.commit()
         except Exception:
             conn.rollback()

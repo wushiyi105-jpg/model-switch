@@ -22,19 +22,40 @@ def payload(**overrides):
     return data
 
 
+def decision(selected="fast-vision", fallback="smart-vision", escalation="smart-vision"):
+    return {
+        "verdict": "usable",
+        "risk": "low",
+        "selected": selected,
+        "fallback": fallback,
+        "escalation": escalation,
+        "rationale": "满足硬约束，按成本与质量取舍。",
+        "confidence": 0.9,
+        "findings": [],
+        "missing": [],
+        "next_action": "采用",
+    }
+
+
 class DomainTest(unittest.TestCase):
-    def test_cheapest_capable_model_and_roles(self):
+    def test_rules_only_produce_draft_until_model_decides(self):
         result = domain.create(payload())
         self.assertEqual(result["selected"], "fast-vision")
-        self.assertEqual(result["fallback"], "smart-vision")
-        self.assertEqual(result["escalation"], "smart-vision")
-        self.assertEqual(result["status"], "routed")
-        self.assertEqual(len(result["candidates"]), 2)
-        self.assertEqual(len(result["excluded"]), 2)
-        reasons = {item["name"]: item["reasons"] for item in result["excluded"]}
+        self.assertEqual(result["status"], "draft")
+        self.assertEqual(result["decision_source"], "rules_draft")
+        self.assertFalse(next(check for check in result["checks"] if check["id"] == "model_decision")["ok"])
+        applied = domain.apply_model_decision(result, decision(), decided_by_model="synthetic-model")
+        self.assertEqual(applied["status"], "routed")
+        self.assertEqual(applied["decision_source"], "model")
+        self.assertEqual(applied["selected"], "fast-vision")
+        self.assertEqual(applied["fallback"], "smart-vision")
+        self.assertEqual(applied["escalation"], "smart-vision")
+        self.assertEqual(len(applied["candidates"]), 2)
+        self.assertEqual(len(applied["excluded"]), 2)
+        reasons = {item["name"]: item["reasons"] for item in applied["excluded"]}
         self.assertIn("成本", " ".join(reasons["premium-vision"]))
         self.assertIn("vision", " ".join(reasons["tiny-text"]))
-        self.assertTrue(all(check["ok"] for check in result["checks"]))
+        self.assertTrue(all(check["ok"] for check in applied["checks"]))
 
     def test_blocked_policy_is_saved_without_candidate(self):
         result = domain.create(payload(budget="0.0001"))
@@ -46,6 +67,7 @@ class DomainTest(unittest.TestCase):
     def test_legacy_four_part_model_line(self):
         result = domain.create(payload(models="legacy | vision | 0.001 | 500"))
         self.assertEqual(result["selected"], "legacy")
+        self.assertEqual(result["status"], "draft")
         self.assertEqual(result["models"][0]["context"], 8192)
         self.assertEqual(result["models"][0]["quality"], 70)
 
@@ -64,14 +86,26 @@ class DomainTest(unittest.TestCase):
 
     def test_approve_archive_and_reroute_history(self):
         created = domain.create(payload())
-        approved = domain.act({"result": created, "payload": payload()}, "approve", {"note": "罗总"})
+        routed = domain.apply_model_decision(created, decision(), decided_by_model="synthetic-model")
+        approved = domain.act({"result": routed, "payload": payload()}, "approve", {"note": "罗总"})
         self.assertEqual(approved["status"], "approved")
         self.assertEqual(approved["approved_by"], "罗总")
         rerouted = domain.act({"result": approved, "payload": payload()}, "reroute", {})
-        self.assertEqual(rerouted["status"], "routed")
+        self.assertEqual(rerouted["status"], "draft")
         self.assertEqual(rerouted["history"][0]["selected"], "fast-vision")
         archived = domain.act({"result": approved, "payload": payload()}, "archive", {})
         self.assertEqual(archived["status"], "archived")
+
+    def test_rule_draft_cannot_be_approved_and_model_choice_is_validated(self):
+        created = domain.create(payload())
+        with self.assertRaisesRegex(ValueError, "模型完成路由判断"):
+            domain.act({"result": created, "payload": payload()}, "approve", {})
+        with self.assertRaisesRegex(ValueError, "不在硬约束候选"):
+            domain.apply_model_decision(created, decision(selected="premium-vision"), decided_by_model="synthetic-model")
+        with self.assertRaisesRegex(ValueError, "必须选择备选"):
+            domain.apply_model_decision(created, decision(fallback=""), decided_by_model="synthetic-model")
+        with self.assertRaisesRegex(ValueError, "备选不能与主选相同"):
+            domain.apply_model_decision(created, decision(fallback="fast-vision"), decided_by_model="synthetic-model")
 
     def test_blocked_cannot_be_approved(self):
         created = domain.create(payload(budget="0.0001"))
@@ -79,10 +113,10 @@ class DomainTest(unittest.TestCase):
             domain.act({"result": created, "payload": payload(budget="0.0001")}, "approve", {})
 
     def test_local_capabilities_and_tools(self):
-        result = domain.create(payload())
+        result = domain.apply_model_decision(domain.create(payload()), decision(), decided_by_model="synthetic-model")
         item = {"id": "a" * 12, "result": result, "version": 0}
-        judge = domain.local_output("judge", item)
-        self.assertEqual(judge["verdict"], "needs_tuning")
+        with self.assertRaisesRegex(ValueError, "模型路由判断不可用"):
+            domain.local_output("judge", item)
         explain = domain.local_output("explain", item)
         self.assertIn("fast-vision", explain["body"])
         generated = domain.local_output("generate", item)

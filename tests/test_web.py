@@ -7,7 +7,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlencode
 
-from app import server
+from app import domain, server
 from app.store import Store
 
 
@@ -61,6 +61,28 @@ class WebTest(unittest.TestCase):
         self.assertEqual(status, 303)
         return location.rsplit("/", 1)[-1]
 
+    def route_policy(self):
+        policy_id = self.create_policy()
+        item = self.store.get(policy_id)
+        routed = domain.apply_model_decision(
+            item["result"],
+            {
+                "verdict": "usable",
+                "risk": "low",
+                "selected": "fast-vision",
+                "fallback": "smart-vision",
+                "escalation": "smart-vision",
+                "rationale": "满足硬约束，成本最低。",
+                "confidence": 0.9,
+                "findings": [],
+                "missing": [],
+                "next_action": "采用",
+            },
+            decided_by_model="synthetic-model",
+        )
+        self.store.update_result(policy_id, routed, expected_version=int(item["version"]))
+        return policy_id
+
     def test_public_pages_and_health(self):
         for path, needle in (
             ("/", "不是模型越贵"),
@@ -77,13 +99,14 @@ class WebTest(unittest.TestCase):
                 self.assertIn(needle, body)
         status, _, body = self.request("GET", "/api/health")
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["version"], "0.2.1")
+        self.assertEqual(json.loads(body)["version"], "0.2.2")
 
     def test_create_detail_and_export_without_key(self):
         policy_id = self.create_policy()
         status, _, body = self.request("GET", f"/app/policies/{policy_id}")
         self.assertEqual(status, 200)
         self.assertIn("fast-vision", body)
+        self.assertIn("草稿建议", body)
         self.assertIn("premium-vision", body)
         self.assertIn("成本 $0.030000 超过上限", body)
         status, _, body = self.request("GET", f"/app/policies/{policy_id}/export")
@@ -141,19 +164,22 @@ class WebTest(unittest.TestCase):
 
     def test_local_ai_creates_run_and_audit_page(self):
         policy_id = self.create_policy()
-        status, location, _ = self.request("POST", f"/app/policies/{policy_id}/ai/judge", {})
+        status, _, body = self.request("POST", f"/app/policies/{policy_id}/ai/judge", {})
+        self.assertEqual(status, 400)
+        self.assertIn("模型路由判断不可用", body)
+        status, location, _ = self.request("POST", f"/app/policies/{policy_id}/ai/explain", {})
         self.assertEqual(status, 303)
         self.assertIn("/app/ai/runs/", location)
         run_id = location.rsplit("/", 1)[-1]
         status, _, body = self.request("GET", f"/app/ai/runs/{run_id}")
         self.assertEqual(status, 200)
-        self.assertIn("needs_tuning", body)
+        self.assertIn("路由解释", body)
         status, _, body = self.request("GET", "/app/ai")
         self.assertEqual(status, 200)
         self.assertIn(run_id, body)
 
     def test_route_execution_preview_and_recorded_failure_without_auto_fallback(self):
-        policy_id = self.create_policy()
+        policy_id = self.route_policy()
         self.request("POST", f"/app/policies/{policy_id}/act", {"action": "approve", "note": "罗总"})
         status, _, body = self.request("GET", f"/app/policies/{policy_id}")
         self.assertEqual(status, 200)
@@ -195,7 +221,7 @@ class WebTest(unittest.TestCase):
         self.assertIn("fast-vision", body)
 
     def test_actions_and_cancel(self):
-        policy_id = self.create_policy()
+        policy_id = self.route_policy()
         status, location, _ = self.request(
             "POST", f"/app/policies/{policy_id}/act", {"action": "approve", "note": "罗总"}
         )

@@ -8,20 +8,25 @@ class AITest(unittest.TestCase):
     def test_parse_judge_and_code_fence(self):
         value = ai.parse_output(
             "judge",
-            '```json\n{"verdict":"usable","risk":"low","confidence":0.82,"findings":[{"qid":"fast","finding":"ok"}],'
+            '```json\n{"verdict":"usable","risk":"low","selected":"fast","fallback":"slow","escalation":"slow",'
+            '"rationale":"成本最低且满足约束","confidence":0.82,"findings":[{"qid":"fast","finding":"ok"}],'
             '"missing":[],"next_action":"采用"}\n```',
         )
         self.assertEqual(value["verdict"], "usable")
+        self.assertEqual(value["selected"], "fast")
+        self.assertEqual(value["fallback"], "slow")
         self.assertEqual(value["confidence"], 0.82)
         self.assertEqual(value["findings"][0]["qid"], "fast")
 
     def test_parse_judge_rejects_bad_enum_and_findings(self):
         with self.assertRaisesRegex(ai.AIError, "verdict"):
-            ai.parse_output("judge", '{"verdict":"yes","risk":"low"}')
+            ai.parse_output("judge", '{"verdict":"yes","risk":"low","selected":"fast"}')
         with self.assertRaisesRegex(ai.AIError, "risk"):
-            ai.parse_output("judge", '{"verdict":"usable","risk":"none"}')
+            ai.parse_output("judge", '{"verdict":"usable","risk":"none","selected":"fast"}')
         with self.assertRaisesRegex(ai.AIError, "findings"):
-            ai.parse_output("judge", '{"verdict":"usable","risk":"low","findings":{}}')
+            ai.parse_output("judge", '{"verdict":"usable","risk":"low","selected":"fast","findings":{}}')
+        with self.assertRaisesRegex(ai.AIError, "selected"):
+            ai.parse_output("judge", '{"verdict":"usable","risk":"low","findings":[]}')
 
     def test_parse_explain_and_generate_bounds(self):
         explain = ai.parse_output(

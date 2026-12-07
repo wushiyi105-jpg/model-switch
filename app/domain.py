@@ -7,13 +7,13 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 TITLE = "Model Switch"
 TAGLINE = "按能力、成本、延迟与上下文窗口选模型，并把为什么选它留成可回查的路由证据。"
 KIND = "route_policy"
 
 CAPABILITIES = [
-    {"key": "judge", "label": "判断", "hint": "检查当前路由是否满足能力、预算、延迟和质量约束。"},
+    {"key": "judge", "label": "模型定路由", "hint": "把硬约束候选交给模型判断，模型选定主选/备选/升级后才生效。"},
     {"key": "explain", "label": "解释", "hint": "把主选、备选、升级模型与淘汰原因讲清楚。"},
     {"key": "generate", "label": "生成", "hint": "生成可编辑的路由策略备忘与逐模型建议。"},
     {"key": "observe", "label": "观察", "hint": "按已登记工具逐步核对候选与成本，再收口。"},
@@ -42,6 +42,7 @@ ACTIONS = [
 ]
 
 STATUS_LABELS = {
+    "draft": "待模型判断",
     "routed": "已路由",
     "blocked": "无可用候选",
     "approved": "已采用",
@@ -80,6 +81,8 @@ def snapshot(result: dict[str, Any]) -> dict[str, Any]:
         "fallback",
         "escalation",
         "status",
+        "decision_source",
+        "model_decision",
     )
     return {key: result.get(key) for key in keys}
 
@@ -185,10 +188,21 @@ def checks(result: dict[str, Any]) -> list[dict[str, Any]]:
     sla = int(result.get("latency_sla") or 0)
     need_context = int(result.get("context_tokens") or 0)
     floor = int(result.get("quality_floor") or 0)
+    model_check = {
+        "id": "model_decision",
+        "label": "模型参与路由决策",
+        "ok": result.get("decision_source") == "model",
+        "detail": (
+            f"由 {(result.get('model_decision') or {}).get('decided_by_model', '模型')} 在硬约束候选内选择"
+            if result.get("decision_source") == "model"
+            else "规则只生成硬约束草稿，需配置 BYOK 模型判断后才生效"
+        ),
+    }
     if not selected:
         return [
             {"id": "candidate", "label": "存在满足约束的候选", "ok": False, "detail": "所有模型至少违反一项硬约束"},
             {"id": "fallback", "label": "存在备选模型", "ok": False, "detail": "无候选可用于兜底"},
+            model_check,
         ]
     headroom = max(0.0, (budget - float(selected["cost"])) / budget) if budget else 0.0
     gap = 0.0
@@ -231,6 +245,7 @@ def checks(result: dict[str, Any]) -> list[dict[str, Any]]:
             "ok": True,
             "detail": f"{len(excluded)} 个模型被淘汰，原因已记录",
         },
+        model_check,
     ]
 
 
@@ -262,7 +277,7 @@ def create(p: dict[str, Any], existing: list[dict[str, Any]] | None = None) -> d
     if len(candidates) > 1:
         fallback = sorted(candidates[1:], key=lambda model: (model["latency"], model["cost"]))[0]["name"]
         escalation = sorted(candidates[1:], key=lambda model: (-model["quality"], model["cost"]))[0]["name"]
-    status = "routed" if selected else "blocked"
+    status = "draft" if selected else "blocked"
     result = {
         "topic": topic,
         "task_type": task_type,
@@ -277,13 +292,15 @@ def create(p: dict[str, Any], existing: list[dict[str, Any]] | None = None) -> d
         "fallback": fallback,
         "escalation": escalation,
         "status": status,
+        "decision_source": "rules_draft" if selected else "none",
+        "model_decision": None,
         "summary": (
-            f"{topic}: {selected}（${candidates[0]['cost']:.6f} / {candidates[0]['latency']}ms）"
+            f"{topic}: 规则草稿建议 {selected}（${candidates[0]['cost']:.6f} / {candidates[0]['latency']}ms），待模型判断"
             if selected
             else f"{topic}: 没有满足硬约束的模型"
         ),
         "decision_reason": (
-            "在满足能力、预算、延迟、上下文与质量下限的候选里按成本优先，成本相同再看延迟。"
+            "已完成能力、预算、延迟、上下文与质量下限过滤；规则建议不是最终路由，需模型在候选内判断后才生效。"
             if selected
             else "全部候选至少违反一项硬约束，未产生路由。"
         ),
@@ -298,8 +315,87 @@ def create(p: dict[str, Any], existing: list[dict[str, Any]] | None = None) -> d
         "selected": selected,
         "candidate_count": len(candidates),
         "excluded_count": len(excluded),
+        "decision_source": result["decision_source"],
+        "rule_proposal": selected,
     }
     return result
+
+
+def apply_model_decision(
+    result: dict[str, Any],
+    decision: dict[str, Any],
+    *,
+    decided_by_model: str,
+) -> dict[str, Any]:
+    """Apply a validated model choice to a hard-constraint draft.
+
+    The model may choose any eligible candidate, not only the cheapest one.
+    Program checks still enforce capability, budget, latency, context and quality.
+    """
+    if result.get("status") not in {"draft", "routed"}:
+        raise ValueError("当前策略状态不能接受模型路由判断")
+    candidates = {model["name"]: model for model in result.get("candidates", [])}
+    if not candidates:
+        raise ValueError("没有满足硬约束的候选，模型不能产生路由")
+    selected = str(decision.get("selected", "")).strip()
+    if selected not in candidates:
+        raise ValueError("模型选择的主选不在硬约束候选内")
+    fallback = str(decision.get("fallback", "")).strip()
+    escalation = str(decision.get("escalation", "")).strip()
+    if fallback and fallback not in candidates:
+        raise ValueError("模型选择的备选不在硬约束候选内")
+    if escalation and escalation not in candidates:
+        raise ValueError("模型选择的升级模型不在硬约束候选内")
+    if fallback == selected:
+        raise ValueError("备选不能与主选相同")
+    if len(candidates) > 1 and not fallback:
+        raise ValueError("存在多个候选时，模型必须选择备选")
+    for name in (selected, fallback, escalation):
+        model = candidates.get(name)
+        if not model:
+            continue
+        reasons = _reason(
+            model,
+            str(result.get("task_type", "")),
+            float(result.get("budget") or 0),
+            int(result.get("latency_sla") or 0),
+            int(result.get("context_tokens") or 0),
+            int(result.get("quality_floor") or 0),
+        )
+        if reasons:
+            raise ValueError(f"模型选择 {name} 违反硬约束：{'；'.join(reasons)}")
+    rationale = str(decision.get("rationale", "")).strip()[:800]
+    updated = dict(result)
+    updated["selected"] = selected
+    updated["fallback"] = fallback
+    updated["escalation"] = escalation
+    updated["status"] = "routed"
+    updated["decision_source"] = "model"
+    updated["model_decision"] = {
+        "selected": selected,
+        "fallback": fallback,
+        "escalation": escalation,
+        "rationale": rationale,
+        "verdict": str(decision.get("verdict", "")),
+        "risk": str(decision.get("risk", "")),
+        "confidence": float(decision.get("confidence") or 0),
+        "decided_by_model": decided_by_model,
+        "decided_at": now_iso(),
+    }
+    updated["summary"] = f"{updated['topic']}: 模型选择 {selected}"
+    updated["decision_reason"] = rationale or "模型在硬约束候选内完成主选、备选与升级判断。"
+    updated["checks"] = checks(updated)
+    route_log = dict(updated.get("route_log") or {})
+    route_log.update(
+        {
+            "selected": selected,
+            "decision_source": "model",
+            "decided_by_model": decided_by_model,
+            "model_decision": updated["model_decision"],
+        }
+    )
+    updated["route_log"] = route_log
+    return updated
 
 
 def act(record: dict[str, Any], action: str, form: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -314,6 +410,8 @@ def act(record: dict[str, Any], action: str, form: dict[str, Any] | None = None)
     if action == "approve":
         if result.get("status") == "blocked" or not result.get("selected"):
             raise ValueError("没有可用候选，不能采用")
+        if result.get("decision_source") != "model":
+            raise ValueError("先让模型完成路由判断，不能采用规则草稿")
         result["status"] = "approved"
         result["approved_by"] = str(form.get("note", "")).strip()[:120] or "本机操作人"
         result["approved_at"] = now_iso()
@@ -338,22 +436,7 @@ def local_output(capability: str, item: dict[str, Any]) -> dict[str, Any]:
     excluded = result.get("excluded", [])
     candidates = result.get("candidates", [])
     if capability == "judge":
-        verdict = "blocked" if not selected else "needs_tuning" if excluded or len(candidates) == 1 else "usable"
-        risk = "high" if not selected else "medium" if excluded else "low"
-        findings = []
-        if selected:
-            findings.append({"qid": selected["name"], "finding": "满足能力、成本、延迟、上下文与质量约束，按成本优先被选中。"})
-        for model in excluded[:6]:
-            findings.append({"qid": model["name"], "finding": "；".join(model["reasons"])[:500]})
-        return {
-            "verdict": verdict,
-            "risk": risk,
-            "confidence": 0.9 if selected else 0.98,
-            "findings": findings,
-            "missing": [] if result.get("fallback") else (["没有独立备选模型"] if selected else ["没有可用候选"]),
-            "next_action": "保留当前主选与备选，进入人工采用。" if selected else "放宽预算、延迟、上下文或质量下限后重新路由。",
-            "provider": "local",
-        }
+        raise ValueError("模型路由判断不可用：请先配置 BYOK OpenAI 兼容端点；本地规则只生成硬约束草稿")
     if capability == "explain":
         if not selected:
             body = "没有模型同时满足全部硬约束。"
@@ -464,6 +547,6 @@ def demo() -> dict[str, Any]:
     )
     return {
         "created": created,
-        "judge": local_output("judge", {"id": "demo", "result": created}),
-        "approved": act({"result": created, "payload": {}}, "approve", {"note": "演示采用"}),
+        "draft_notice": "规则只生成硬约束草稿；配置 BYOK 后由模型选择主选、备选与升级，才可进入采用。",
+        "explain": local_output("explain", {"id": "demo", "result": created}),
     }

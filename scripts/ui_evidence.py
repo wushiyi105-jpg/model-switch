@@ -86,10 +86,14 @@ class FakeModel:
             return {
                 "verdict": "usable",
                 "risk": "low",
+                "selected": "smart-vision",
+                "fallback": "fast-vision",
+                "escalation": "smart-vision",
+                "rationale": "质量优先：smart-vision 的质量分 88，预算和延迟仍在硬约束内，作为主选更稳。",
                 "confidence": 0.91,
-                "findings": [{"qid": "fast-vision", "finding": "满足硬约束且成本最低。"}],
+                "findings": [{"qid": "smart-vision", "finding": "满足硬约束且质量高于 fast-vision。"}],
                 "missing": [],
-                "next_action": "保留备选并人工采用。",
+                "next_action": "采用并保留 fast-vision 为备选。",
             }
         if '"citations"' in system:
             return {
@@ -197,26 +201,54 @@ def main() -> None:
     )
     policy_a = store.save(domain.KIND, policy_payload(), domain.create(policy_payload()))
     policy_b_payload = policy_payload("客服对话摘要")
+    policy_b_result = domain.apply_model_decision(
+        domain.create(policy_b_payload),
+        {
+            "verdict": "usable",
+            "risk": "low",
+            "selected": "fast-vision",
+            "fallback": "smart-vision",
+            "escalation": "smart-vision",
+            "rationale": "合成种子：成本优先，保留质量更高的备选。",
+            "confidence": 0.8,
+        },
+        decided_by_model="synthetic-seed",
+    )
     store.save(
         domain.KIND,
         policy_b_payload,
-        domain.act({"result": domain.create(policy_b_payload), "payload": policy_b_payload}, "approve", {"note": "罗总"}),
+        domain.act({"result": policy_b_result, "payload": policy_b_payload}, "approve", {"note": "罗总"}),
     )
     route_payload = policy_payload("主选失败与备选演练")
     route_payload["models"] = (
         "failing-fast | vision | 0.001 | 800 | 8192 | 72\n"
         "recover-smart | vision | 0.010 | 1500 | 32768 | 88"
     )
+    route_result = domain.apply_model_decision(
+        domain.create(route_payload),
+        {
+            "verdict": "usable",
+            "risk": "medium",
+            "selected": "failing-fast",
+            "fallback": "recover-smart",
+            "escalation": "recover-smart",
+            "rationale": "合成演练：主选先走低价端点，失败后由用户明确选择备选。",
+            "confidence": 0.75,
+        },
+        decided_by_model="synthetic-seed",
+    )
     route_policy = store.save(
         domain.KIND,
         route_payload,
-        domain.act({"result": domain.create(route_payload), "payload": route_payload}, "approve", {"note": "罗总"}),
+        domain.act({"result": route_result, "payload": route_payload}, "approve", {"note": "罗总"}),
     )
     blocked_payload = policy_payload("低成本文档抽取", "0.0001")
     blocked = store.save(domain.KIND, blocked_payload, domain.create(blocked_payload))
     extra_payload = policy_payload("论文图表理解")
     store.save(domain.KIND, extra_payload, domain.create(extra_payload))
-    local_runs = {capability: ai.preview(store, policy_a, capability)["run"] for capability in ("judge", "explain", "generate", "observe")}
+    local_runs = {
+        capability: ai.preview(store, policy_a, capability)["run"] for capability in ("explain", "generate", "observe")
+    }
 
     fake = FakeModel()
     Handler.fake = fake
@@ -275,10 +307,10 @@ def main() -> None:
         shot("08-blocked-policy-1280.png", f"/app/policies/{blocked['id']}", 1280, 1000)
         shot("09-settings-1280.png", "/app/settings/ai", 1280, 900)
         shot("10-help-1280.png", "/help", 1280, 900)
-        shot("12-local-judge-run-1280.png", f"/app/ai/runs/{local_runs['judge']['id']}", 1280, 900)
+        shot("12-local-explain-run-1280.png", f"/app/ai/runs/{local_runs['explain']['id']}", 1280, 900)
         shot("13-local-observe-run-1280.png", f"/app/ai/runs/{local_runs['observe']['id']}", 1280, 900)
 
-        pending = ai.preview(store, policy_a, "judge", {"note": "请检查预算余量"})["pending"]
+        pending = ai.preview(store, policy_a, "judge", {"note": "请按质量优先选择"})["pending"]
         shot("14-pending-preview-1280.png", f"/app/ai/pending/{pending['id']}", 1280, 900)
         shot("15-pending-preview-390.png", f"/app/ai/pending/{pending['id']}", 390, 844)
 
@@ -298,7 +330,15 @@ def main() -> None:
         )
         page.close()
 
-        explain_pending = ai.preview(store, policy_a, "explain")["pending"]
+        judge_run = next(
+            run for run in store.list_runs(policy_a["id"]) if run.get("capability") == "judge" and run.get("model") == "synthetic-model"
+        )
+        policy_after = store.get(policy_a["id"])
+        if policy_after["result"]["selected"] != "smart-vision" or policy_after["result"]["decision_source"] != "model":
+            raise RuntimeError("model judge did not write a new route decision")
+        shot("16b-model-route-applied-1280.png", f"/app/policies/{policy_a['id']}", 1280, 1100)
+
+        explain_pending = ai.preview(store, policy_after, "explain")["pending"]
         page = browser.new_page(viewport={"width": 1280, "height": 900})
         page.goto(base + f"/app/ai/pending/{explain_pending['id']}", wait_until="networkidle")
         with page.expect_navigation(wait_until="networkidle"):
@@ -315,13 +355,13 @@ def main() -> None:
         )
         page.close()
 
-        generate_pending = ai.preview(store, policy_a, "generate")["pending"]
+        generate_pending = ai.preview(store, policy_after, "generate")["pending"]
         generate_outcome = ai.confirm(store, generate_pending["id"], policy_a)
         if generate_outcome["kind"] != "run":
             raise RuntimeError("generate confirmation did not finish")
 
         def run_observe(branch: str):
-            observe_pending = ai.preview(store, policy_a, "observe", {"branch": branch})["pending"]
+            observe_pending = ai.preview(store, policy_after, "observe", {"branch": branch})["pending"]
             tools = []
             evidence = {}
             outcome = ai.confirm(store, observe_pending["id"], policy_a)
@@ -396,7 +436,7 @@ def main() -> None:
         )
 
         before = fake.calls
-        drift_pending = ai.preview(store, policy_a, "judge")["pending"]
+        drift_pending = ai.preview(store, policy_after, "judge")["pending"]
         store.save_settings(
             {
                 "mode": "byok",
@@ -506,9 +546,21 @@ def main() -> None:
             "export_route_runs": len(route_export_data.get("route_runs", [])),
             "export_auto_fallback": route_export_data["boundary"]["route_failure_auto_fallback"],
         },
+        "model_route_decision": {
+            "rule_draft_selected": policy_a["result"]["selected"],
+            "model_selected": policy_after["result"]["selected"],
+            "model_fallback": policy_after["result"]["fallback"],
+            "model_escalation": policy_after["result"]["escalation"],
+            "decision_source": policy_after["result"]["decision_source"],
+            "decided_by_model": policy_after["result"]["model_decision"]["decided_by_model"],
+            "judge_run_id": judge_run["id"],
+            "judge_run_status": judge_run["status"],
+            "applied_selected": judge_run["output"]["applied_selected"],
+            "policy_status": policy_after["result"]["status"],
+        },
         "local_runs": store.run_counts()["local"],
         "byok_runs": store.run_counts()["byok"],
-        "policies": {"routed": policy_a["id"], "blocked": blocked["id"]},
+        "policies": {"draft_decided": policy_after["id"], "blocked": blocked["id"]},
         "keyboard_url": keyboard_url,
         "export_record_id": export_data["record"]["id"],
         "export_selected": export_data["record"]["result"]["selected"],

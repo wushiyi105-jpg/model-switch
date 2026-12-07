@@ -23,7 +23,7 @@ def _html(body: str, code: int = 200) -> tuple[int, str, str]:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "ModelSwitch/0.2.1"
+    server_version = "ModelSwitch/0.2.2"
 
     def _send(self, code: int, content_type: str, body: str, headers: dict[str, str] | None = None) -> None:
         data = body.encode("utf-8")
@@ -138,6 +138,8 @@ class Handler(BaseHTTPRequestHandler):
                     "key_material_included": False,
                     "route_execution_requires_confirmation": True,
                     "route_failure_auto_fallback": False,
+                    "model_route_decision_requires_byok": True,
+                    "rule_draft_cannot_be_approved": True,
                 },
             }
             return self._send(*_json(data))

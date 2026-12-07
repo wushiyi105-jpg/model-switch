@@ -16,6 +16,7 @@ NAV = [
 ]
 
 STATUS_CLASS = {
+    "draft": "warn",
     "routed": "ok",
     "approved": "ok",
     "blocked": "warn",
@@ -28,7 +29,7 @@ STATUS_CLASS = {
     "stale": "warn",
 }
 
-CAP_LABELS = {"judge": "判断", "explain": "解释", "generate": "生成", "observe": "观察", "route": "路由执行"}
+CAP_LABELS = {"judge": "模型定路由", "explain": "解释", "generate": "生成", "observe": "观察", "route": "路由执行"}
 
 
 def e(value: Any) -> str:
@@ -202,6 +203,8 @@ def _status_badge(item: dict[str, Any]) -> str:
 def _policy_card(item: dict[str, Any]) -> str:
     result = item["result"]
     selected = result.get("selected") or "无可用候选"
+    if result.get("status") == "draft" and result.get("selected"):
+        selected = f"规则草稿建议 {selected}（待模型判断）"
     cost = ""
     main = next((model for model in result.get("candidates", []) if model["name"] == result.get("selected")), None)
     if main:
@@ -239,7 +242,7 @@ def landing() -> str:
 <section class="grid three">
   <div class="card"><h3>硬约束先过滤</h3><p class="muted">能力、成本、延迟、上下文窗口、质量下限逐项校验，不把“便宜”误当成“可用”。</p></div>
   <div class="card"><h3>理由可回查</h3><p class="muted">每个被淘汰模型都保留原因；主选、备选、升级模型与请求 ID 一起进入导出。</p></div>
-  <div class="card"><h3>外发可确认</h3><p class="muted">本地规则只做约束筛选；要模型实际处理业务输入，先配置 BYOK，再预览目的地并逐次确认。</p></div>
+  <div class="card"><h3>模型真正定路由</h3><p class="muted">规则只过滤硬约束并生成草稿；配置 BYOK 后由模型在候选内选择主选、备选与升级，结果写回策略。</p></div>
 </section>
 """
     return layout("先约束，再路由", body, "/app")
@@ -256,12 +259,13 @@ def workbench(
     body = f"""
 <section class="hero" style="padding-top:36px">
   <div><div class="eyebrow">工作台</div><h1 style="font-size:clamp(34px,4.8vw,54px)">今天该把请求<br>路由给谁？</h1>
-  <p class="lede">从候选模型里按硬约束过滤，再按成本优先选主选；每条策略都能看到备选、升级与淘汰原因。</p></div>
+  <p class="lede">从候选模型里按硬约束过滤，生成待判断的规则草稿；配置 BYOK 后由模型选择主选、备选与升级，写回后才可采用。</p></div>
   <div class="panel"><div class="eyebrow">AI 运行</div><p class="fact">本地 {run_counts.get('local', 0)} 次 · BYOK {run_counts.get('byok', 0)} 次</p>
   <p class="meta">共 {run_counts.get('total', 0)} 条运行记录</p><a class="btn secondary small" href="/app/ai">查看运行记录</a></div>
 </section>
 <section class="stats">
   <div class="stat"><span class="n">{stats.get('total', 0)}</span><span class="l">策略总数</span></div>
+  <div class="stat"><span class="n">{stats.get('draft', 0)}</span><span class="l">待模型判断</span></div>
   <div class="stat"><span class="n">{stats.get('routed', 0)}</span><span class="l">已路由</span></div>
   <div class="stat"><span class="n">{stats.get('approved', 0)}</span><span class="l">已采用</span></div>
   <div class="stat"><span class="n">{stats.get('blocked', 0)}</span><span class="l">无可用候选</span></div>
@@ -336,16 +340,19 @@ def new_page(form: dict[str, Any] | None = None, error: str = "") -> str:
 <a class="btn secondary" href="/app/policies">返回列表</a></div>
 <form class="panel form-card" method="post" action="/app/policies/create">
   <div class="form-row">{fields}</div>{extras}
-  <div class="actions"><button class="btn" type="submit">计算并保存路由</button><a class="btn secondary" href="/app/policies">取消</a></div>
+  <div class="actions"><button class="btn" type="submit">保存硬约束草稿</button><a class="btn secondary" href="/app/policies">取消</a></div>
 </form>
-<p class="meta">模型行必须为 6 段；兼容旧 4 段（上下文默认 8192、质量默认 70）。成本与延迟是人工输入，不是供应商实时报价。</p>
+<p class="meta">模型行必须为 6 段；兼容旧 4 段（上下文默认 8192、质量默认 70）。成本与延迟是人工输入，不是供应商实时报价。保存后需配置 BYOK 模型，由模型判断主选/备选/升级后才可采用。</p>
 """
     return layout("新建路由策略", body, "/app/policies/new", error=error)
 
 
 def _model_rows(item: dict[str, Any]) -> str:
     result = item["result"]
-    roles = {result.get("selected"): "主选", result.get("fallback"): "备选", result.get("escalation"): "升级"}
+    if result.get("status") == "draft":
+        roles = {result.get("selected"): "草稿建议"}
+    else:
+        roles = {result.get("selected"): "主选", result.get("fallback"): "备选", result.get("escalation"): "升级"}
     rows = []
     for model in result.get("candidates", []):
         role = roles.get(model["name"], "")
@@ -422,6 +429,7 @@ def detail_page(
         f'<input type="hidden" name="note" value="本机操作人">'
         f'<button class="btn secondary small" type="submit">{e(action["label"])}</button></form>'
         for action in domain.ACTIONS
+        if action["value"] != "approve" or result.get("status") == "routed"
     )
     ai_forms = "".join(
         f'<form method="post" action="/app/policies/{e(item["id"])}/ai/{cap["key"]}" class="card" style="margin-top:10px">'
@@ -452,6 +460,8 @@ def detail_page(
   <p class="meta">执行使用模型设置中的 BYOK 端点与 Key，模型名取本策略的主选或备选。失败只记录为失败，不会自动换模型。</p>
   <div class="actions"><button class="btn" type="submit">预览路由请求</button></div>
 </form>"""
+    elif result.get("status") == "draft" and result.get("selected"):
+        route_panel = '<div class="card"><h3>执行路由请求</h3><p class="muted">先由模型完成路由判断并采用，再执行实际请求。规则草稿不能直接外发。</p></div>'
     elif result.get("selected"):
         route_panel = '<div class="card"><h3>执行路由请求</h3><p class="muted">先点上方“采用这条路由”，再执行实际请求。</p></div>'
     else:
@@ -460,13 +470,27 @@ def detail_page(
         f'<li>{e(row.get("at", ""))} · {e(row.get("selected", ""))} · {e(row.get("status", ""))}</li>'
         for row in result.get("history", [])
     ) or "<li>暂无重新路由历史。</li>"
+    model_decision = result.get("model_decision") or {}
+    if model_decision:
+        decision_panel = f"""<div class="panel" style="margin-bottom:16px"><div class="eyebrow">Model decision</div>
+  <p class="fact">{e(model_decision.get('selected', ''))}</p>
+  <p class="meta">备选 {e(model_decision.get('fallback') or '无')} · 升级 {e(model_decision.get('escalation') or '无')} · 判断模型 {e(model_decision.get('decided_by_model', ''))}</p>
+  <p>{e(model_decision.get('rationale') or '模型未写理由')}</p>
+  <p class="muted">置信度 {float(model_decision.get('confidence') or 0):.2f} · 风险 {e(model_decision.get('risk', ''))} · {e(model_decision.get('decided_at', ''))}</p></div>"""
+    elif result.get("status") == "draft":
+        decision_panel = '<div class="card" style="border-color:#d7b36d"><h3>模型尚未判断</h3><p class="muted">当前只是规则草稿。配置 BYOK 后点“模型定路由”，模型会在硬约束候选内选择主选、备选与升级；确认返回后才写回策略。</p></div>'
+    elif result.get("status") == "blocked":
+        decision_panel = '<div class="card"><h3>没有可交给模型的路由</h3><p class="muted">全部候选至少违反一项硬约束。放宽预算、延迟、上下文或质量下限后重新生成草稿。</p></div>'
+    else:
+        decision_panel = ""
     body = f"""
 <div class="section-head" style="margin-top:24px"><div><div class="eyebrow">{e(result.get('task_type', ''))}</div>
 <h1 style="font-size:40px;margin:4px 0 0">{e(result.get('topic', item['id']))}</h1></div>{_status_badge(item)}</div>
 <div class="actions" style="margin-bottom:14px">{action_forms}<a class="btn secondary small" href="/app/policies/{e(item['id'])}/export">导出 JSON</a>
 <a class="btn secondary small" href="/app/policies">返回列表</a></div>
+{decision_panel}
 <section class="grid two">
-  <div class="panel"><div class="eyebrow">Current route</div><p class="fact">{e(result.get('selected') or '无可用候选')}</p>
+  <div class="panel"><div class="eyebrow">Current route</div><p class="fact">{e((('草稿建议 ' + result.get('selected')) if result.get('status') == 'draft' and result.get('selected') else result.get('selected')) or '无可用候选')}</p>
   <p class="meta">备选 {e(result.get('fallback') or '无')} · 升级 {e(result.get('escalation') or '无')}</p>
   <p>{e(result.get('decision_reason', ''))}</p>
   <p class="mono">request_id {e(result.get('request_id', ''))} · {e(result.get('decided_at', ''))}</p></div>
@@ -513,6 +537,13 @@ def run_detail(run: dict[str, Any]) -> str:
     if run.get("capability") == "route":
         output_title = "路由执行失败" if str(run.get("status") or output.get("status")) == "failed" else "路由执行结果"
     route_panel = ""
+    judge_panel = ""
+    if run.get("capability") == "judge" and output.get("applied_selected"):
+        judge_panel = f"""<div class="panel" style="margin-bottom:16px"><h3>模型已修订路由</h3>
+  <p class="fact">{e(output.get('applied_selected', ''))}</p>
+  <p class="meta">备选 {e(output.get('applied_fallback') or '无')} · 升级 {e(output.get('applied_escalation') or '无')} · 判断模型 {e(run.get('model', ''))}</p>
+  <p>{e(output.get('rationale', ''))}</p>
+  <a class="btn small" href="/app/policies/{e(run.get('record_id', ''))}">查看已写回的策略</a></div>"""
     if run.get("capability") == "route":
         status = str(run.get("status") or output.get("status") or "succeeded")
         if status == "succeeded":
@@ -534,6 +565,7 @@ def run_detail(run: dict[str, Any]) -> str:
   <p class="meta">{run.get('latency_ms', 0)}ms · {run.get('input_tokens', 0)}→{run.get('output_tokens', 0)} tokens · {e(run.get('created_at', ''))}</p></div>
   <div class="panel"><h3>输出</h3><pre>{_json(output)}</pre></div>
 </section>
+{judge_panel}
 {route_panel}
 <div class="section-head"><h3>输入与请求快照</h3></div><pre>{_json(run.get('input', {}))}</pre>
 """
@@ -597,7 +629,7 @@ def settings_page(settings: dict[str, Any], message: str = "", error: str = "") 
 <form class="panel form-card" method="post" action="/app/settings/ai">
   <label>模式<select name="mode"><option value="local"{selected_local}>本地规则（不发网络请求）</option><option value="byok"{selected_byok}>BYOK（OpenAI 兼容端点）</option></select></label>
   <label>基础地址<input name="base_url" value="{e(settings.get('base_url', ''))}" placeholder="https://api.openai.com/v1"></label>
-  <label>模型名（四项能力的默认模型）<input name="model_name" value="{e(settings.get('model_name', ''))}" placeholder="gpt-4o-mini"></label>
+  <label>模型名（路由判断与四项能力的默认模型）<input name="model_name" value="{e(settings.get('model_name', ''))}" placeholder="gpt-4o-mini"></label>
   <div class="form-row">
     <label>超时秒数<input name="timeout_seconds" type="number" min="1" max="60" value="{e(settings.get('timeout_seconds', 20))}"></label>
     <label>输出 tokens<input name="max_output_tokens" type="number" min="64" max="4000" value="{e(settings.get('max_output_tokens', 900))}"></label>
@@ -608,7 +640,7 @@ def settings_page(settings: dict[str, Any], message: str = "", error: str = "") 
   <label><span><input name="clear_key" type="checkbox" value="1" style="width:auto;margin-right:6px">清除已保存 Key</span></label>
   <button class="btn" type="submit">保存设置</button>
 </form>
-<div class="card"><h3>边界</h3><p class="muted">本地模式用确定性规则产出判断/解释/生成/观察结果；BYOK 模式才会访问配置的 OpenAI 兼容端点。没有多租户认证、细粒度权限或真实供应商 SLA 验证。</p></div>
+<div class="card"><h3>边界</h3><p class="muted">本地模式只能生成硬约束草稿与解释/生成/观察辅助结果，不能完成路由判断；配置 BYOK 后，模型才在候选内选择主选/备选/升级，结果写回策略后才可采用。没有多租户认证、细粒度权限或真实供应商 SLA 验证。</p></div>
 """
     return layout("模型设置", body, "/app/settings/ai", message, error)
 
@@ -618,7 +650,7 @@ def help_page() -> str:
 <div class="section-head" style="margin-top:26px"><div><div class="eyebrow">Boundaries</div><h1 style="font-size:42px;margin:4px 0 0">怎么用，哪里不能信</h1></div>
 <a class="btn secondary" href="/app">进入工作台</a></div>
 <section class="grid two">
-<div class="card"><h3>路由规则</h3><p class="muted">先按任务能力、单次成本、延迟、上下文窗口和质量下限过滤；满足约束的候选按成本优先，成本相同再看延迟。主选之外保留最低延迟备选和最高质量升级模型。</p></div>
+<div class="card"><h3>路由规则</h3><p class="muted">先按任务能力、单次成本、延迟、上下文窗口和质量下限过滤，只生成规则草稿；配置 BYOK 后由模型在候选内选择主选、备选与升级，程序校验模型名与硬约束后才写回。</p></div>
 <div class="card"><h3>证据边界</h3><p class="muted">成本、延迟、上下文和质量分来自人工输入，不是供应商实时报价；真实流量下需要重新测量。导出的请求 ID 和淘汰原因只证明当时用了什么参数，不证明供应商未来价格。</p></div>
 <div class="card"><h3>BYOK 外发</h3><p class="muted">切换到 BYOK 后，四项能力与实际路由执行都先创建待确认请求，展示端点、模型、输入与输出上限；确认后才发起一次请求。配置或策略变化会让原确认作废。</p></div>
 <div class="card"><h3>路由执行</h3><p class="muted">采用策略后可把业务输入交给主选或备选。失败会留下运行记录，但不会自动换模型、不会自动重试；需要明确选择备选后重新预览确认。</p></div>

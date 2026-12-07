@@ -12,14 +12,17 @@ class AIError(ValueError):
 
 
 SYSTEM_PROMPT = (
-    "你是 Model Switch 的模型路由助手。你只处理给定的路由策略、候选模型、成本、延迟、"
-    "上下文窗口、质量分与淘汰原因。不得编造模型名、价格或路由结论。"
+    "你是 Model Switch 的模型路由决策者。你要在程序已校验过硬约束的候选模型里，"
+    "根据用户任务、成本、延迟、上下文窗口与质量分，选择主选、备选和升级模型。"
+    "不得编造模型名、价格或路由结论；只能从给定候选里选择。"
     "任何需要联网的调用都必须由用户在预览后逐次确认。"
     "只输出一个 JSON 对象，不要 Markdown 代码围栏。"
 )
 
 SCHEMAS = {
-    "judge": '{"verdict":"usable|needs_tuning|blocked","risk":"low|medium|high","confidence":0.0,'
+    "judge": '{"verdict":"usable|needs_tuning|blocked","risk":"low|medium|high",'
+    '"selected":"候选模型名","fallback":"另一个候选模型名","escalation":"候选模型名或空",'
+    '"rationale":"为什么这样选","confidence":0.0,'
     '"findings":[{"qid":"模型名","finding":"..."}],"missing":[],"next_action":"..."}',
     "explain": '{"title":"...","body":"...","citations":["模型名"],"uncertainties":["..."]}',
     "generate": '{"title":"...","body":"...","suggestions":[{"qid":"模型名","suggestion":"..."}],"editable":true}',
@@ -56,7 +59,20 @@ def _messages(
     history: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, str]]:
     context = _context(item, records)
-    if capability == "observe":
+    if capability == "judge":
+        prompt = {
+            "task": "在硬约束候选内决定最终路由",
+            "context": context,
+            "user_input": payload or {},
+            "rules": [
+                "只能从 candidates 中选择 selected、fallback、escalation",
+                "selected 必填；候选多于一个时 fallback 必填；escalation 可为空",
+                "规则草稿的 selected/fallback 只是建议，可以改选更合适的候选",
+                "不得选择 excluded 中的模型，也不得编造模型",
+                "rationale 说明在质量、成本、延迟之间的取舍",
+            ],
+        }
+    elif capability == "observe":
         prompt = {
             "task": "选择下一步路由检查动作",
             "context": context,
@@ -123,6 +139,9 @@ def parse_output(capability: str, text: str) -> dict[str, Any]:
             raise AIError("judge.verdict 不在允许值内")
         if risk not in {"low", "medium", "high"}:
             raise AIError("judge.risk 不在允许值内")
+        selected = str(value.get("selected", "")).strip()
+        if not selected:
+            raise AIError("judge.selected 不能为空，模型必须选择主选")
         findings = value.get("findings")
         if not isinstance(findings, list):
             raise AIError("judge.findings 必须是数组")
@@ -134,6 +153,10 @@ def parse_output(capability: str, text: str) -> dict[str, Any]:
         return {
             "verdict": verdict,
             "risk": risk,
+            "selected": selected[:60],
+            "fallback": str(value.get("fallback", "")).strip()[:60],
+            "escalation": str(value.get("escalation", "")).strip()[:60],
+            "rationale": str(value.get("rationale", ""))[:800],
             "confidence": max(0.0, min(1.0, float(value.get("confidence") or 0))),
             "findings": clean_findings,
             "missing": [str(item)[:80] for item in (value.get("missing") or [])][:50],
@@ -188,6 +211,8 @@ def preview(
     records = store.context_records()
     ctx = store.config_context()
     if ctx["settings"]["mode"] == "local":
+        if capability == "judge":
+            raise ValueError("模型路由判断不可用：请先配置 BYOK OpenAI 兼容端点；本地规则只生成硬约束草稿")
         output = domain.local_output(capability, item)
         run = store.save_run(
             item["id"],
@@ -267,6 +292,14 @@ def confirm(
             "tool_history": claimed["tool_history"],
         }
         if claimed["capability"] != "observe":
+            record_result = None
+            if claimed["capability"] == "judge":
+                record_result = domain.apply_model_decision(
+                    item["result"], output, decided_by_model=request["model"]
+                )
+                output["applied_selected"] = record_result["selected"]
+                output["applied_fallback"] = record_result["fallback"]
+                output["applied_escalation"] = record_result["escalation"]
             run = store.finish_pending(
                 claimed,
                 output,
@@ -275,6 +308,7 @@ def confirm(
                 input_tokens=result.input_tokens,
                 output_tokens=result.output_tokens,
                 input_data=input_data,
+                record_result=record_result,
             )
             return {"kind": "run", "run": run}
         store.assert_claim_current(claimed)

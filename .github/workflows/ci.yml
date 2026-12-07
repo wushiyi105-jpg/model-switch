@@ -82,7 +82,7 @@ jobs:
           import json
           from pathlib import Path
           m = json.loads(Path("ui-evidence/manifest.json").read_text(encoding="utf-8"))
-          assert m["version"] == "0.2.1", m["version"]
+          assert m["version"] == "0.2.2", m["version"]
           assert m["horizontal_overflow"] is False
           assert m["real_model_sent"] is False
           assert m["synthetic_model_calls"] == 10, m["synthetic_model_calls"]
@@ -98,8 +98,13 @@ jobs:
           assert m["observe_branches"]["cost"]["tools"] == ["cost_compare", "finish"], m["observe_branches"]
           assert m["observe_branches"]["excluded"]["tool_result_keys"]["list_excluded"] == ["excluded", "summary"], m["observe_branches"]
           assert m["observe_branches"]["cost"]["tool_result_keys"]["cost_compare"] == ["candidates", "gaps", "summary"], m["observe_branches"]
-          assert m["local_runs"] == 4, m["local_runs"]
+          assert m["local_runs"] == 3, m["local_runs"]
           assert m["byok_runs"] == 7, m["byok_runs"]
+          assert m["model_route_decision"]["rule_draft_selected"] == "fast-vision", m["model_route_decision"]
+          assert m["model_route_decision"]["model_selected"] == "smart-vision", m["model_route_decision"]
+          assert m["model_route_decision"]["decision_source"] == "model", m["model_route_decision"]
+          assert m["model_route_decision"]["applied_selected"] == "smart-vision", m["model_route_decision"]
+          assert m["model_route_decision"]["judge_run_status"] == "succeeded", m["model_route_decision"]
           assert m["route_execution"]["main_status"] == "failed", m["route_execution"]
           assert m["route_execution"]["fallback_status"] == "succeeded", m["route_execution"]
           assert m["route_execution"]["auto_fallback"] is False, m["route_execution"]
@@ -107,7 +112,7 @@ jobs:
           assert m["route_execution"]["export_route_runs"] == 2, m["route_execution"]
           assert m["route_execution"]["export_auto_fallback"] is False, m["route_execution"]
           assert m["export_key_material_included"] is False
-          assert m["export_selected"] == "fast-vision"
+          assert m["export_selected"] == "smart-vision"
           assert len(m["files"]) >= 30, len(m["files"])
           print("evidence ok", len(m["files"]), m["synthetic_model_calls"])
           PY

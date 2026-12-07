@@ -25,6 +25,26 @@ def payload():
     }
 
 
+def decision(selected="fast-vision", fallback="smart-vision", escalation="smart-vision"):
+    return {
+        "verdict": "usable",
+        "risk": "low",
+        "selected": selected,
+        "fallback": fallback,
+        "escalation": escalation,
+        "rationale": "满足硬约束，按成本与质量取舍。",
+        "confidence": 0.9,
+        "findings": [],
+        "missing": [],
+        "next_action": "采用",
+    }
+
+
+def routed(payload_value=None):
+    value = payload_value or payload()
+    return domain.apply_model_decision(domain.create(value), decision(), decided_by_model="synthetic-model")
+
+
 def make_store(root: Path) -> Store:
     store = Store(root / "app.db")
     store.save_settings(
@@ -94,11 +114,14 @@ class StoreTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / "app.db")
             item = store.save(domain.KIND, payload(), domain.create(payload()))
-            updated = store.update_result(item["id"], domain.act(item, "approve", {"note": "罗总"}), expected_version=0)
+            routed_result = domain.apply_model_decision(item["result"], decision(), decided_by_model="synthetic-model")
+            updated = store.update_result(item["id"], routed_result, expected_version=0)
             self.assertEqual(updated["version"], 1)
-            self.assertEqual(updated["result"]["approved_by"], "罗总")
+            self.assertEqual(updated["result"]["decision_source"], "model")
+            approved = store.update_result(item["id"], domain.act(updated, "approve", {"note": "罗总"}), expected_version=1)
+            self.assertEqual(approved["result"]["approved_by"], "罗总")
             with self.assertRaisesRegex(ValueError, "发生变化"):
-                store.update_result(item["id"], updated["result"], expected_version=0)
+                store.update_result(item["id"], approved["result"], expected_version=0)
 
     def test_encrypted_key_never_plaintext(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -118,11 +141,11 @@ class StoreTest(unittest.TestCase):
             store = make_store(Path(tmp))
             item = store.save(domain.KIND, payload(), domain.create(payload()))
             pending = ai.preview(store, item, "judge")["pending"]
-            gateway = FakeGateway(
-                [{"verdict": "usable", "risk": "low", "confidence": 0.8, "findings": [], "missing": [], "next_action": "采用"}]
-            )
+            gateway = FakeGateway([decision()])
             run = ai.confirm(store, pending["id"], item, gateway)["run"]
             self.assertEqual(run["output"]["verdict"], "usable")
+            self.assertEqual(run["output"]["applied_selected"], "fast-vision")
+            self.assertEqual(store.get(item["id"])["result"]["decision_source"], "model")
             self.assertEqual(len(gateway.calls), 1)
             again = ai.confirm(store, pending["id"], item, gateway)["run"]
             self.assertEqual(again["id"], run["id"])
@@ -164,13 +187,9 @@ class StoreTest(unittest.TestCase):
                 }
             )
             item = store.save(domain.KIND, payload(), domain.create(payload()))
-            first = ai.preview(store, item, "judge")["pending"]
-            second = ai.preview(store, item, "explain")["pending"]
-            gateway = FakeGateway(
-                [
-                    {"verdict": "usable", "risk": "low", "confidence": 0.8, "findings": [], "missing": [], "next_action": "采用"},
-                ]
-            )
+            first = ai.preview(store, item, "explain")["pending"]
+            second = ai.preview(store, item, "judge")["pending"]
+            gateway = FakeGateway([{"title": "x", "body": "y", "citations": [], "uncertainties": []}])
             ai.confirm(store, first["id"], item, gateway)
             with self.assertRaisesRegex(ValueError, "上限"):
                 ai.confirm(store, second["id"], item, gateway)
@@ -205,7 +224,7 @@ class StoreTest(unittest.TestCase):
     def test_route_execution_binds_selected_model_and_records_failure_without_auto_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = make_store(Path(tmp))
-            approved = domain.act({"result": domain.create(payload()), "payload": payload()}, "approve", {"note": "罗总"})
+            approved = domain.act({"result": routed(), "payload": payload()}, "approve", {"note": "罗总"})
             item = store.save(domain.KIND, payload(), approved)
             gateway = RouteGateway(failures={"smart-vision"})
 
@@ -236,7 +255,7 @@ class StoreTest(unittest.TestCase):
     def test_route_execution_requires_approved_policy_and_byok(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / "app.db")
-            approved = domain.act({"result": domain.create(payload()), "payload": payload()}, "approve", {"note": "罗总"})
+            approved = domain.act({"result": routed(), "payload": payload()}, "approve", {"note": "罗总"})
             item = store.save(domain.KIND, payload(), approved)
             with self.assertRaisesRegex(ValueError, "BYOK"):
                 routing.preview(store, item, {"input_text": "hello"})
@@ -291,17 +310,19 @@ class StoreTest(unittest.TestCase):
             store = Store(Path(tmp) / "app.db")
             item = store.save(domain.KIND, payload(), domain.create(payload()))
             before = store.context_digest()
-            store.update_result(item["id"], domain.act(item, "approve", {}), expected_version=0)
+            store.update_result(item["id"], domain.act({**item, "result": routed()}, "approve", {}), expected_version=0)
             self.assertNotEqual(before, store.context_digest())
 
-    def test_local_mode_saves_four_capability_runs(self):
+    def test_local_mode_saves_three_supplementary_runs_and_rejects_judge(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / "app.db")
             item = store.save(domain.KIND, payload(), domain.create(payload()))
-            for capability in ("judge", "explain", "generate", "observe"):
+            with self.assertRaisesRegex(ValueError, "模型路由判断不可用"):
+                ai.preview(store, item, "judge")
+            for capability in ("explain", "generate", "observe"):
                 result = ai.preview(store, item, capability)
                 self.assertEqual(result["kind"], "run")
-            self.assertEqual(store.run_counts()["local"], 4)
+            self.assertEqual(store.run_counts()["local"], 3)
             self.assertEqual(len(store.context_digest()), 64)
 
 
