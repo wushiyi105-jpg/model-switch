@@ -5,7 +5,6 @@ from pathlib import Path
 from app import domain, model, routing
 from app.store import Store
 
-
 PAYLOAD = {
     "topic": "商品图质检",
     "task_type": "vision",

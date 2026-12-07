@@ -34,6 +34,22 @@ jobs:
         run: python -m pip install -e ".[dev]"
       - name: Unit and web tests
         run: python -m pytest tests -q --junitxml=junit-${{ matrix.python-version }}.xml
+      - name: Annotate test failures
+        if: failure()
+        run: |
+          python - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+          for path in glob.glob("junit-*.xml"):
+              root = ET.parse(path).getroot()
+              for case in root.iter("testcase"):
+                  for child in case:
+                      if child.tag not in {"failure", "error"}:
+                          continue
+                      message = (child.text or child.get("message") or "")[-1800:].replace("%", "%25").replace("\n", " ")
+                      title = f"{case.get('classname', '')}.{case.get('name', '')}"[:200]
+                      print(f"::error title={title}::{message}")
+          PY
       - name: Demo flow
         run: python -m app.cli demo
       - name: Upload JUnit
