@@ -75,7 +75,7 @@ class ProvenanceTest(unittest.TestCase):
 
     def run_route(self, gateway):
         item = self.approved()
-        pending = routing.preview(self.store, item)["pending"]
+        pending = routing.preview(self.store, item, {"input_text": "合成路由输入"})["pending"]
         return routing.confirm(self.store, pending["id"], item, gateway)["run"]
 
     def test_response_model_differs_from_request_is_recorded_and_export_ready(self):
